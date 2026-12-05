@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose a new feature, official scholarship portal connector, or accessibility improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: Describe what you would like added and how it helps students.
+    validations:
+      required: true
+  - type: textarea
+    id: official_sources
+    attributes:
+      label: Authoritative Source / Portal Reference (if applicable)
+      description: Link to official government or foundation documentation.
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Alignment Checks
+      options:
+        - label: Respects student privacy and requires no external credential storage or CAPTCHA bypasses
+          required: true

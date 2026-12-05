@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 340" fill="none">
+  <rect width="1280" height="340" rx="28" fill="url(#heroBg)" />
+  <circle cx="1120" cy="70" r="190" fill="#60A5FA" fill-opacity="0.18" />
+  <circle cx="160" cy="300" r="160" fill="#38BDF8" fill-opacity="0.14" />
+  <rect x="28" y="28" width="1224" height="284" rx="22" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="1.5" />
+
+  <!-- Left Emblem Card -->
+  <rect x="72" y="84" width="172" height="172" rx="34" fill="#FFFFFF" fill-opacity="0.96" />
+  <path d="M158 118L102 142L158 166L214 142L158 118Z" fill="url(#cap)" />
+  <path d="M201 149V170C201 176 182 185 158 185C134 185 115 176 115 170V149" stroke="#103B9B" stroke-width="6.5" stroke-linecap="round" />
+  <path d="M158 194C138 182 114 180 94 187V219C114 212 138 214 158 228C178 214 202 212 222 219V187C202 180 178 182 158 194Z" fill="url(#book)" />
+
+  <!-- Brand Typography -->
+  <text x="282" y="138" fill="#FFFFFF" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="58" font-weight="800" letter-spacing="-1">ANANTA AI</text>
+  <text x="284" y="182" fill="#DBEAFE" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="23" font-weight="600">Dream. Discover. Achieve.  •  Intelligent Indian Scholarship &amp; Continuity Platform</text>
+
+  <!-- Verified Capability Pills -->
+  <rect x="284" y="210" width="212" height="42" rx="21" fill="#FFFFFF" fill-opacity="0.18" stroke="#FFFFFF" stroke-opacity="0.35" />
+  <text x="390" y="236" text-anchor="middle" fill="#FFFFFF" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14" font-weight="700">532 Verified Scholarships</text>
+
+  <rect x="512" y="210" width="218" height="42" rx="21" fill="#FFFFFF" fill-opacity="0.18" stroke="#FFFFFF" stroke-opacity="0.35" />
+  <text x="621" y="236" text-anchor="middle" fill="#FFFFFF" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14" font-weight="700">8 Gemini AI Agents</text>
+
+  <rect x="746" y="210" width="224" height="42" rx="21" fill="#FFFFFF" fill-opacity="0.18" stroke="#FFFFFF" stroke-opacity="0.35" />
+  <text x="858" y="236" text-anchor="middle" fill="#FFFFFF" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14" font-weight="700">47/47 Tables RLS Secured</text>
+
+  <rect x="986" y="210" width="210" height="42" rx="21" fill="#FFFFFF" fill-opacity="0.18" stroke="#FFFFFF" stroke-opacity="0.35" />
+  <text x="1091" y="236" text-anchor="middle" fill="#FFFFFF" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14" font-weight="700">Zero-Trust Document Vault</text>
+
+  <defs>
+    <linearGradient id="heroBg" x1="0" y1="0" x2="1280" y2="340" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0B2E8A" />
+      <stop offset="0.55" stop-color="#1455E8" />
+      <stop offset="1" stop-color="#2563EB" />
+    </linearGradient>
+    <linearGradient id="cap" x1="102" y1="118" x2="214" y2="166" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1455E8" />
+      <stop offset="1" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="book" x1="94" y1="182" x2="222" y2="228" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#103B9B" />
+      <stop offset="0.5" stop-color="#1455E8" />
+      <stop offset="1" stop-color="#3B82F6" />
+    </linearGradient>
+  </defs>
+</svg>

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-label="Modern university avenue and future opportunity horizon">
+  <defs>
+    <linearGradient id="bgCta" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="55%" stop-color="#0F766E"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="sunHalo" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FDE68A" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="720" fill="url(#bgCta)"/>
+  <circle cx="640" cy="280" r="260" fill="url(#sunHalo)"/>
+  <path d="M0 540 L360 440 L640 500 L940 430 L1280 520 L1280 720 L0 720 Z" fill="#0F172A" fill-opacity="0.42"/>
+  <rect x="280" y="250" width="260" height="230" rx="14" fill="#FFFFFF" fill-opacity="0.14" stroke="#FFFFFF" stroke-opacity="0.3"/>
+  <rect x="570" y="195" width="380" height="285" rx="16" fill="#FFFFFF" fill-opacity="0.18" stroke="#FFFFFF" stroke-opacity="0.34"/>
+  <polygon points="760,130 920,195 600,195" fill="#93C5FD" fill-opacity="0.4"/>
+  <rect x="630" y="245" width="60" height="190" rx="6" fill="#FFFFFF" fill-opacity="0.28"/>
+  <rect x="730" y="245" width="60" height="190" rx="6" fill="#FFFFFF" fill-opacity="0.28"/>
+  <rect x="830" y="245" width="60" height="190" rx="6" fill="#FFFFFF" fill-opacity="0.28"/>
+</svg>

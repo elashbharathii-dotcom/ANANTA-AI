@@ -1,0 +1,36 @@
+name: Deploy — Release Validation
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release-readiness:
+    name: Pre-Deployment Verification Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies & verify build
+        run: |
+          npm ci
+          npm --prefix server ci
+          npm run typecheck
+          npm --prefix server run typecheck
+          npm run build
+
+      - name: Build summary
+        run: |
+          echo "ANANTA AI release candidate verified. Deploy dist/ via Vercel (vercel.json) and server/ via Render (render.yaml) or Docker (server/Dockerfile)."

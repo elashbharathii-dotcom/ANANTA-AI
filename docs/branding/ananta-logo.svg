@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+  <rect width="240" height="240" rx="48" fill="url(#bg)" />
+  <rect x="8" y="8" width="224" height="224" rx="42" stroke="#DBEAFE" stroke-width="4" />
+  <path d="M120 46L44 79L120 112L196 79L120 46Z" fill="url(#top)" />
+  <path d="M178 88V117C178 125 152 137 120 137C88 137 62 125 62 117V88" stroke="#103B9B" stroke-width="9" stroke-linecap="round" />
+  <path d="M120 150C92 133 58 130 30 140V184C58 174 92 177 120 196C148 177 182 174 210 184V140C182 130 148 133 120 150Z" fill="url(#book)" />
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="240" y2="240" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F8FBFF" />
+      <stop offset="1" stop-color="#E0EEFF" />
+    </linearGradient>
+    <linearGradient id="top" x1="44" y1="46" x2="196" y2="112" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1455E8" />
+      <stop offset="1" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="book" x1="30" y1="133" x2="210" y2="196" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#103B9B" />
+      <stop offset="0.5" stop-color="#1455E8" />
+      <stop offset="1" stop-color="#3B82F6" />
+    </linearGradient>
+  </defs>
+</svg>

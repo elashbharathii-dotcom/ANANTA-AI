@@ -1,0 +1,46 @@
+name: CI — TypeScript & Production Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-build:
+    name: Typecheck & Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Install backend dependencies
+        run: npm --prefix server ci
+
+      - name: Verify frontend TypeScript
+        run: npm run typecheck
+
+      - name: Verify backend TypeScript
+        run: npm --prefix server run typecheck
+
+      - name: Verify production Vite build
+        run: npm run build
+
+      - name: Secret hygiene check
+        run: |
+          if git ls-files | grep -E '(^|/)(\.env|server/\.env)$'; then
+            echo "ERROR: .env files must never be committed!"
+            exit 1
+          fi

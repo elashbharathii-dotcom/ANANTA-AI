@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="16" fill="#EFF6FF" />
+  <rect x="2" y="2" width="60" height="60" rx="14" stroke="#BFDBFE" stroke-width="2" />
+  <path d="M32 10L10 19.5L32 29L54 19.5L32 10Z" fill="url(#capGrad)" />
+  <path d="M49 22V30.5C49 32.5 41.4 36 32 36C22.6 36 15 32.5 15 30.5V22" stroke="#103B9B" stroke-width="2.8" stroke-linecap="round" />
+  <path d="M32 40C24 35 14 34 6 37V50C14 47 24 48 32 54C40 48 50 47 58 50V37C50 34 40 35 32 40Z" fill="url(#bookGrad)" />
+  <defs>
+    <linearGradient id="capGrad" x1="10" y1="10" x2="54" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1455E8" />
+      <stop offset="1" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="bookGrad" x1="6" y1="35" x2="58" y2="54" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#103B9B" />
+      <stop offset="0.5" stop-color="#1455E8" />
+      <stop offset="1" stop-color="#3B82F6" />
+    </linearGradient>
+  </defs>
+</svg>

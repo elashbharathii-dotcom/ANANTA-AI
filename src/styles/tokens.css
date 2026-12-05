@@ -1,0 +1,97 @@
+/* ============================================================================
+ * ANANTA AI — Reference Design System Tokens
+ * White Glassmorphism SaaS Palette (#F3F7FE canvas, #1455E8 primary, #101D3A ink)
+ * ============================================================================ */
+
+:root {
+  color-scheme: light;
+
+  /* Typography */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco,
+    Consolas, monospace;
+
+  /* Spacing (4px base / 8px rhythm) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Border Radius */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-xl: 22px;
+  --radius-pill: 9999px;
+
+  /* Motion */
+  --duration-fast: 140ms;
+  --duration-base: 220ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Reference Palette */
+  --color-bg: #F3F7FE;
+  --color-surface: #FFFFFF;
+  --color-surface-glass: rgba(255, 255, 255, 0.85);
+  --color-surface-subtle: #F7FAFF;
+  --color-fg: #101D3A;
+  --color-fg-secondary: #334568;
+  --color-fg-muted: #60718F;
+  --color-border: rgba(190, 210, 240, 0.65);
+  --color-border-strong: rgba(164, 190, 232, 0.85);
+
+  /* Brand & Accents */
+  --color-primary: #1455E8;
+  --color-primary-hover: #103B9B;
+  --color-on-primary: #FFFFFF;
+  --color-primary-subtle: #EAF1FF;
+
+  --color-accent: #10B981;
+  --color-on-accent: #FFFFFF;
+  --color-accent-subtle: #ECFDF5;
+  --color-purple: #8B5CF6;
+  --color-orange: #F59E0B;
+
+  /* Semantic Statuses */
+  --color-success-bg: #ECFDF5;
+  --color-success-fg: #047857;
+  --color-success-border: #A7F3D0;
+
+  --color-warning-bg: #FFFBEB;
+  --color-warning-fg: #B45309;
+  --color-warning-border: #FDE68A;
+
+  --color-danger: #DC2626;
+  --color-danger-bg: #FEF2F2;
+  --color-danger-fg: #B91C1C;
+  --color-on-danger: #FFFFFF;
+  --color-danger-border: #FECACA;
+
+  --color-ring: #1455E8;
+  --color-scrim: rgba(16, 29, 58, 0.28);
+
+  /* Layered Elevation & Blue-Tinted Ambient Shadows */
+  --shadow-popover: 0 8px 24px rgba(20, 85, 232, 0.06), 0 1px 3px rgba(16, 29, 58, 0.04);
+  --shadow-drawer: 0 16px 38px rgba(20, 85, 232, 0.09), 0 4px 12px rgba(16, 29, 58, 0.05);
+  --shadow-primary-btn: 0 8px 20px rgba(20, 85, 232, 0.28);
+}
+
+/* Unified White Theme Enforcement */
+[data-theme="dark"] {
+  color-scheme: light;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  [data-theme="dark"] {
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+  }
+}

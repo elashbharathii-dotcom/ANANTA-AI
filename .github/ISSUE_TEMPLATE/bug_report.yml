@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug, incorrect scholarship metadata, or broken portal link in ANANTA AI
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping keep ANANTA AI accurate and reliable. Please do **not** include personal Aadhaar numbers, OTPs, portal passwords, or API keys.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug or inaccurate scholarship detail.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Navigate to '...'
+        2. Click '...'
+        3. Observe error
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Discovery & Catalog
+        - Eligibility Engine
+        - Gemini AI Assistant
+        - Document Vault
+        - Application Workflow & Tracker
+        - Notifications & Continuity Hub
+        - Authentication / Onboarding
+    validations:
+      required: true
+  - type: input
+    id: official_url
+    attributes:
+      label: Official Portal URL (if reporting scholarship metadata)
+      placeholder: https://scholarships.gov.in/...
