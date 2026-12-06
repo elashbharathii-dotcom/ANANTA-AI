@@ -5,45 +5,57 @@ import { EnterpriseDataIntelligenceSuite } from './agents/dataIntelligenceAgents
 import { createServerApp } from './app.js';
 import { loadEnv, validateGeminiEnv } from './config/env.js';
 import { createDatabase, runMigrations } from './db/database.js';
-import { createSupabaseAdminClient, createSupabaseAuthClient } from './db/supabaseClient.js';
+import {
+  createSupabaseAdminClient,
+  createSupabaseAuthClient,
+} from './db/supabaseClient.js';
 import { startIngestionScheduler } from './ingestion/scheduler.js';
-import { seedHistoricalPragatiBaseline, seedVerifiedScholarships } from './seed/verifiedScholarships.js';
+import {
+  seedHistoricalPragatiBaseline,
+  seedVerifiedScholarships,
+} from './seed/verifiedScholarships.js';
 
-async function assertPortAvailable(host: string, port: number): Promise<void> {
+async function assertPortAvailable(
+  host: string,
+  port: number,
+): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const probe = net.createServer();
-    probe.once('error', (err: NodeJS.ErrnoException) => {
-      if (err.code === 'EADDRINUSE') {
-        reject(
-          new Error(
-            `PORT_IN_USE: Port ${port} on ${host} is already bound by another backend instance. Stop the existing server before launching a new one.`,
-          ),
-        );
-      } else {
-        reject(err);
-      }
-    });
+
+    probe.once('error', reject);
+
     probe.once('listening', () => {
-      probe.close((closeErr) => {
-        if (closeErr) reject(closeErr);
+      probe.close((err) => {
+        if (err) reject(err);
         else resolve();
       });
     });
+
     probe.listen(port, host);
   });
 }
 
 async function main() {
   const env = loadEnv();
+
+  // Render production networking configuration
+  const PORT = Number(process.env.PORT) || env.PORT;
+  const HOST = '0.0.0.0';
+
+  console.info(`[ananta-server] Starting on ${HOST}:${PORT}`);
+
   const supabaseClient = createSupabaseAdminClient(env);
   const supabaseAuthClient = createSupabaseAuthClient(env);
+
   const geminiValidation = validateGeminiEnv(env);
+
   if (!geminiValidation.configured) {
-    console.warn(`[ananta-server] ${geminiValidation.errorMessage} Running deterministic grounded AI fallback until GEMINI_API_KEY is added.`);
+    console.warn(
+      `[ananta-server] ${geminiValidation.errorMessage} Running deterministic grounded AI fallback.`,
+    );
   }
 
-  // Fail fast before opening PGlite if another server already owns the port
-  await assertPortAvailable(env.HOST, env.PORT);
+  await assertPortAvailable(HOST, PORT);
 
   const defaultPgliteDir = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
@@ -58,48 +70,72 @@ async function main() {
   });
 
   await runMigrations(db);
+
   await seedVerifiedScholarships(db);
   await seedHistoricalPragatiBaseline(db);
 
-  const app = await createServerApp({ db, env, supabaseClient, supabaseAuthClient });
+  const app = await createServerApp({
+    db,
+    env,
+    supabaseClient,
+    supabaseAuthClient,
+  });
+
   const scheduler = await startIngestionScheduler(db, env);
 
   let shutdownPromise: Promise<void> | null = null;
+
   const shutdown = (signal: string) => {
     if (shutdownPromise) return shutdownPromise;
+
     shutdownPromise = (async () => {
-      console.info(`[ananta-server] Received ${signal}; closing scheduler, HTTP server, and database cleanly...`);
+      console.info(
+        `[ananta-server] Received ${signal}; shutting down...`,
+      );
+
       await scheduler.stop().catch(() => {});
       await app.close().catch(() => {});
       await db.close().catch(() => {});
+
       process.exit(0);
     })();
+
     return shutdownPromise;
   };
 
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
-  await app.listen({ port: env.PORT, host: env.HOST });
-  console.info(`[ananta-server] Listening cleanly on http://${env.HOST}:${env.PORT} (driver=${db.driver}).`);
+  // IMPORTANT: Listen on Render's public interface
+  await app.listen({
+    port: PORT,
+    host: HOST,
+  });
 
-  // Run non-blocking startup ingestion & maintenance after port binds so Vite proxy connects immediately
+  console.info(
+    `[ananta-server] SUCCESS: Listening on ${HOST}:${PORT}`,
+  );
+
+  // Background ingestion after the HTTP server starts
   const suite = new EnterpriseDataIntelligenceSuite(db);
+
   void suite.databaseIngestion
     .ingestAllDatasets()
-    .then(() => suite.runFullMaintenanceSweep({ performNetworkHeadCheck: false }))
+    .then(() =>
+      suite.runFullMaintenanceSweep({
+        performNetworkHeadCheck: false,
+      }),
+    )
     .catch((err) => {
-      app.log.error({ err }, '[ananta-server] Background startup ingestion/maintenance error');
+      app.log.error(
+        { err },
+        '[ananta-server] Background ingestion error',
+      );
     });
 }
 
 main().catch((err) => {
-  const msg = err instanceof Error ? err.message : String(err);
-  console.error('[ananta-server] Fatal startup error:', msg);
-  if (msg.startsWith('PGLITE_') || msg.startsWith('PORT_IN_USE')) {
-    console.error('[ananta-server] Action required: ensure only one backend process runs, and use "npm --prefix server run db:recover" if PGlite WAL recovery is needed.');
-  } else {
-    console.error(err);
-  }
+  console.error('[ananta-server] Fatal startup error:', err);
+
   process.exit(1);
 });
