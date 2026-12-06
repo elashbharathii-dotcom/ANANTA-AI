@@ -470,27 +470,34 @@ export function ContinuityHub({
             </p>
           )}
 
-          {/* 9 Stage 8 Application Statuses Summary Strip */}
+          {/* 10 Stage 8/Milestone 5.0 Honest Application Statuses Summary Strip */}
           {remoteApps.length > 0 && (
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-9">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 lg:grid-cols-10">
               {(
                 [
-                  ['draft', 'Draft'],
+                  ['not_started', 'Not started'],
                   ['preparing', 'Preparing'],
-                  ['ready_for_review', 'Ready for review'],
-                  ['submitted', 'Submitted'],
-                  ['under_review', 'Under review'],
-                  ['additional_information_required', 'Additional info req'],
+                  ['ready_for_review', 'Ready to apply'],
+                  ['in_progress', 'Application in progress'],
+                  ['submitted_student', 'Submitted — student confirmed'],
+                  ['submitted_verified', 'Submitted — integration verified'],
+                  ['under_review', 'Under review — officially confirmed'],
                   ['approved', 'Approved'],
                   ['rejected', 'Rejected'],
-                  ['withdrawn', 'Withdrawn'],
+                  ['additional_information_required', 'Additional information requested'],
                 ] as const
               ).map(([statusKey, label]) => {
                 const count = remoteApps.filter((r) => {
-                  if (statusKey === 'draft' && r.portalStatus === 'drafting') return true;
-                  if (statusKey === 'ready_for_review' && r.portalStatus === 'awaiting_final_confirmation') return true;
-                  if (statusKey === 'under_review' && (r.portalStatus === 'institute_verification' || r.portalStatus === 'department_verification')) return true;
-                  if (statusKey === 'additional_information_required' && (r.portalStatus === 'missing_documents' || r.portalStatus === 'defective_application')) return true;
+                  if (statusKey === 'in_progress' && (r.portalStatus === 'draft' || r.portalStatus === 'drafting' || r.portalStatus === 'in_progress')) return true;
+                  if (statusKey === 'ready_for_review' && (r.portalStatus === 'awaiting_final_confirmation' || r.portalStatus === 'ready_for_review')) return true;
+                  if (statusKey === 'submitted_student') {
+                    return r.portalStatus === 'submitted' && !(r.submissionMethod === 'official_api' && r.confirmedByProvider);
+                  }
+                  if (statusKey === 'submitted_verified') {
+                    return r.portalStatus === 'submitted' && r.submissionMethod === 'official_api' && r.confirmedByProvider;
+                  }
+                  if (statusKey === 'under_review' && (r.portalStatus === 'under_review' || r.portalStatus === 'institute_verification' || r.portalStatus === 'department_verification')) return true;
+                  if (statusKey === 'additional_information_required' && (r.portalStatus === 'additional_information_required' || r.portalStatus === 'missing_documents' || r.portalStatus === 'defective_application')) return true;
                   return r.portalStatus === statusKey;
                 }).length;
                 return (
@@ -527,7 +534,23 @@ export function ContinuityHub({
                           : 'warning'
                     }
                   >
-                    {sub.portalStatus.replace(/_/g, ' ')}
+                    {sub.portalStatus === 'submitted'
+                      ? sub.submissionMethod === 'official_api' && sub.confirmedByProvider
+                        ? 'Submitted — integration verified'
+                        : 'Submitted — student confirmed'
+                      : sub.portalStatus === 'under_review'
+                        ? 'Under review — officially confirmed'
+                        : sub.portalStatus === 'not_started'
+                          ? 'Not started'
+                          : sub.portalStatus === 'preparing'
+                            ? 'Preparing'
+                            : sub.portalStatus === 'ready_for_review'
+                              ? 'Ready to apply'
+                              : sub.portalStatus === 'in_progress' || sub.portalStatus === 'draft'
+                                ? 'Application in progress'
+                                : sub.portalStatus === 'additional_information_required'
+                                  ? 'Additional information requested'
+                                  : sub.portalStatus.replace(/_/g, ' ')}
                   </StatusBadge>
                 </div>
                 <p className="mt-1 text-[var(--color-fg-muted)]">
@@ -565,14 +588,16 @@ export function ContinuityHub({
                     }}
                     className="rounded border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2 py-1 text-[11px] text-[var(--color-fg)]"
                   >
-                    <option value="draft">Draft</option>
+                    <option value="not_started">Not started</option>
                     <option value="preparing">Preparing</option>
-                    <option value="ready_for_review">Ready for review</option>
-                    <option value="submitted">Submitted</option>
-                    <option value="under_review">Under review</option>
-                    <option value="additional_information_required">Additional information required</option>
+                    <option value="ready_for_review">Ready to apply</option>
+                    <option value="in_progress">Application in progress</option>
+                    <option value="draft">Draft (Legacy)</option>
+                    <option value="submitted">Submitted — student confirmed</option>
+                    <option value="under_review">Under review — officially confirmed</option>
                     <option value="approved">Approved</option>
                     <option value="rejected">Rejected</option>
+                    <option value="additional_information_required">Additional information requested</option>
                     <option value="withdrawn">Withdrawn</option>
                   </select>
                 </div>

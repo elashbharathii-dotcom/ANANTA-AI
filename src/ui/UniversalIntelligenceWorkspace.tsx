@@ -100,7 +100,7 @@ export function UniversalIntelligenceWorkspace({
 
   useEffect(() => {
     let active = true;
-    void fetchUniversalStatus().then((info) => {
+    void fetchUniversalStatus(true).then((info) => {
       if (active) setStatusInfo(info);
     });
     return () => {
@@ -335,10 +335,24 @@ export function UniversalIntelligenceWorkspace({
           </div>
 
           <div className="flex flex-col items-end gap-2">
-            <StatusBadge tone={statusInfo?.geminiConfigured ? 'success' : 'warning'}>
-              {statusInfo?.geminiConfigured
-                ? `Gemini Ready (${statusInfo.model})`
-                : 'Gemini Key Not Configured (Deterministic Mode)'}
+            <StatusBadge
+              tone={
+                statusInfo?.connectivity
+                  ? statusInfo.connectivity.connected
+                    ? 'success'
+                    : 'warning'
+                  : statusInfo?.geminiConfigured
+                    ? 'success'
+                    : 'warning'
+              }
+            >
+              {statusInfo?.connectivity
+                ? statusInfo.connectivity.connected
+                  ? `Gemini Ready (${statusInfo.model})`
+                  : `Gemini ${statusInfo.connectivity.status ?? 'Offline'} (Deterministic Mode)`
+                : statusInfo?.geminiConfigured
+                  ? `Gemini Ready (${statusInfo.model})`
+                  : 'Gemini Key Not Configured (Deterministic Mode)'}
             </StatusBadge>
             <Button
               variant="secondary"

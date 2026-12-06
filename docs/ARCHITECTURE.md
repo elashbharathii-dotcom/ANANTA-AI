@@ -33,7 +33,7 @@ flowchart LR
     subgraph Infra["External & Storage Infrastructure"]
         PG[("PostgreSQL / PGlite (001-027 Migrations)")]
         Supa["Supabase Auth & Private Storage"]
-        GenAI["Google Gemini 2.5 Flash"]
+        GenAI["Google Gemini 3.5 Flash Lite / 3.8 Live (v1beta)"]
     end
 
     Client --> Server

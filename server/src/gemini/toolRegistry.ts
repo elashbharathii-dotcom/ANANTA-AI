@@ -7,6 +7,10 @@ import {
 import { EducationStatisticsIntelligenceAgent } from '../agents/educationStatisticsAgent.js';
 import { OpportunityDiscoveryAgent } from '../agents/opportunityDiscoveryAgent.js';
 import type { SqlDatabase } from '../db/database.js';
+import {
+  toCanonicalApplicationStatus,
+  type PortalStatus,
+} from '../repositories/applicationRepository.js';
 import { NotificationAndChatRepository } from '../repositories/notificationAndChatRepository.js';
 import { OpportunityRepository } from '../repositories/opportunityRepository.js';
 import { assertSafeAllowlistedHttpsUrl } from '../security/ssrfGuard.js';
@@ -76,6 +80,10 @@ export const GEMINI_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
         gender: { type: Type.STRING, description: 'female, male, other, or all' },
         courseType: { type: Type.STRING, description: 'engineering, diploma, undergraduate, etc.' },
         maxFamilyIncomeInr: { type: Type.NUMBER, description: 'Annual household income in INR' },
+        noApplicationFee: {
+          type: Type.BOOLEAN,
+          description: 'When true, prioritize zero-application-fee government & CSR scholarships.',
+        },
       },
     },
   },
@@ -187,17 +195,29 @@ export const GEMINI_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   },
   {
     name: 'updateApplicationProgress',
-    description: 'Update user application lifecycle tracking stage (requires explicit user confirmation).',
+    description:
+      'Update user pre-submission application preparation stage (requires explicit user confirmation; never marks submitted without portal receipt evidence).',
     parameters: {
       type: Type.OBJECT,
       properties: {
         opportunityId: { type: Type.STRING },
         stage: {
           type: Type.STRING,
-          description: 'discovered | eligibility_evaluated | document_gap_check | gathering_documents | ready_to_apply | submitted',
+          description:
+            'discovered | eligibility_evaluated | document_gap_check | gathering_documents | ready_to_apply | in_progress',
         },
       },
       required: ['opportunityId', 'stage'],
+    },
+  },
+  {
+    name: 'getSavedApplications',
+    description: 'Read the signed-in student saved bookmarks and persisted in-progress/submitted scholarship applications.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        limit: { type: Type.NUMBER, description: 'Max number of tracked applications/bookmarks to return (default 10)' },
+      },
     },
   },
   {
@@ -276,6 +296,7 @@ export class UniversalToolRegistry {
               gender: z.enum(['all', 'female', 'male', 'other']).optional(),
               courseType: z.string().max(64).optional(),
               maxFamilyIncomeInr: z.number().nonnegative().optional(),
+              noApplicationFee: z.boolean().optional(),
             })
             .parse(input.args);
 
@@ -289,17 +310,34 @@ export class UniversalToolRegistry {
               deadlineFilter: 'all',
               includePendingVerification: true,
               includeExpired: false,
-              limit: 8,
+              limit: parsed.noApplicationFee ? 16 : 8,
               aiConsentGranted: false,
             },
             { aiProvider: { providerId: 'deterministic_only', parseDiscoveryFilters: async () => ({ keywords: [], categories: [] }) }, allowAiProvider: false, timeoutMs: 2000 },
           );
+          const filteredResults = parsed.noApplicationFee
+            ? res.result.results
+                .filter((r) => {
+                  const text = `${r.opportunity.summary ?? ''} ${r.opportunity.benefitSummary ?? ''} ${(r.opportunity.steps ?? []).join(' ')}`.toLowerCase();
+                  const mentionsPaidFee =
+                    /\bapplication\s+fee\b/.test(text) && !/\b(no|zero|nil|free)\s+(application\s+)?fee\b/.test(text);
+                  return !mentionsPaidFee;
+                })
+                .sort((a, b) => {
+                  const aGov = a.opportunity.sector === 'government' ? 1 : 0;
+                  const bGov = b.opportunity.sector === 'government' ? 1 : 0;
+                  return bGov - aGov;
+                })
+                .slice(0, 8)
+            : res.result.results.slice(0, 8);
           result = {
-            count: res.result.results.length,
-            items: res.result.results.map((r) => ({
+            count: filteredResults.length,
+            noApplicationFeeApplied: Boolean(parsed.noApplicationFee),
+            items: filteredResults.map((r) => ({
               id: r.opportunity.id,
               title: r.opportunity.title,
               provider: r.opportunity.provider,
+              sector: r.opportunity.sector ?? 'government',
               benefitAmountText: r.opportunity.benefitAmountText,
               regionCode: r.opportunity.regionCode,
               verificationStatus: r.opportunity.verificationStatus,
@@ -517,18 +555,90 @@ export class UniversalToolRegistry {
                 'gathering_documents',
                 'ready_to_apply',
                 'in_progress',
-                'submitted',
               ]),
             })
             .parse(input.args);
           await this.db.query(
             `INSERT INTO user_applications (sync_subject_id, opportunity_id, stage, portal_status)
-             VALUES ($1, $2, $3, 'drafting')
+             VALUES ($1, $2, $3, 'preparing')
              ON CONFLICT (sync_subject_id, opportunity_id)
              DO UPDATE SET stage = EXCLUDED.stage, client_updated_at = NOW()`,
             [input.syncSubjectId, parsed.opportunityId, parsed.stage],
           );
           result = { updated: true, opportunityId: parsed.opportunityId, stage: parsed.stage };
+          break;
+        }
+
+        case 'getSavedApplications': {
+          const { limit } = z
+            .object({ limit: z.number().int().min(1).max(25).default(10) })
+            .parse(input.args);
+          const appsRes = await this.db.query<{
+            application_id: string;
+            opportunity_id: string;
+            portal_status: PortalStatus;
+            stage: string;
+            confirmed_by_provider: boolean | null;
+            receipt_reference: string | null;
+            portal_name: string | null;
+            official_deadline_at: string | Date | null;
+            client_updated_at: string | Date;
+            title: string | null;
+            application_url: string | null;
+          }>(
+            `SELECT ua.application_id, ua.opportunity_id, ua.portal_status, ua.stage,
+                    ua.confirmed_by_provider, ua.receipt_reference, ua.portal_name,
+                    ua.official_deadline_at, ua.client_updated_at,
+                    o.title, o.application_url
+             FROM user_applications ua
+             LEFT JOIN opportunities o ON o.id = ua.opportunity_id
+             WHERE ua.sync_subject_id = $1::uuid
+             ORDER BY ua.client_updated_at DESC
+             LIMIT $2`,
+            [input.syncSubjectId, limit],
+          );
+          const savedRes = await this.db.query<{
+            opportunity_id: string;
+            title: string | null;
+            application_url: string | null;
+            saved_at: string | Date;
+          }>(
+            `SELECT s.opportunity_id, o.title, o.application_url, s.saved_at
+             FROM saved_opportunities s
+             LEFT JOIN opportunities o ON o.id = s.opportunity_id
+             WHERE s.sync_subject_id = $1::uuid
+             ORDER BY s.saved_at DESC
+             LIMIT $2`,
+            [input.syncSubjectId, limit],
+          );
+          result = {
+            applicationsCount: appsRes.rows.length,
+            applications: appsRes.rows.map((r) => ({
+              applicationId: r.application_id,
+              opportunityId: r.opportunity_id,
+              title: r.title ?? 'Scholarship Application',
+              portalName: r.portal_name ?? 'Official Portal',
+              portalStatus: r.portal_status,
+              canonicalStatus: toCanonicalApplicationStatus(
+                r.portal_status,
+                Boolean(r.confirmed_by_provider),
+              ),
+              stage: r.stage,
+              receiptReference: r.receipt_reference,
+              officialDeadlineAt: r.official_deadline_at
+                ? new Date(r.official_deadline_at).toISOString()
+                : null,
+              updatedAt: new Date(r.client_updated_at).toISOString(),
+              applicationUrl: r.application_url,
+            })),
+            savedBookmarksCount: savedRes.rows.length,
+            savedBookmarks: savedRes.rows.map((r) => ({
+              opportunityId: r.opportunity_id,
+              title: r.title ?? 'Saved Scholarship',
+              applicationUrl: r.application_url,
+              savedAt: new Date(r.saved_at).toISOString(),
+            })),
+          };
           break;
         }
 

@@ -46,12 +46,16 @@ interface SpeechRecognitionEventLike {
   };
 }
 
+interface SpeechRecognitionErrorEventLike {
+  error?: string;
+}
+
 interface SpeechRecognitionLike {
   lang: string;
   interimResults: boolean;
   maxAlternatives: number;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
   onend: (() => void) | null;
   start(): void;
   stop(): void;
@@ -90,18 +94,35 @@ export function startVoiceSearch(
     recognition.lang = locale === 'ta' ? 'ta-IN' : 'en-IN';
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
+    let ended = false;
+    const finalize = () => {
+      if (ended) return;
+      ended = true;
+      onEnd();
+    };
     recognition.onresult = (event) => {
       const transcript = event.results?.[0]?.[0]?.transcript ?? '';
       if (transcript.trim()) {
         onTranscript(transcript.trim());
       }
     };
-    recognition.onerror = () => {
-      onError('Could not capture voice input. Please try again or type.');
-      onEnd();
+    recognition.onerror = (event) => {
+      const code = event?.error ?? '';
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        onError('Microphone permission was denied. Allow microphone access in your browser settings.');
+      } else if (code === 'audio-capture') {
+        onError('No working microphone was detected for voice input.');
+      } else if (code === 'no-speech') {
+        onError('No speech detected. Speak clearly or type your question.');
+      } else if (code === 'network') {
+        onError('Browser speech recognition network error. You can record an audio note or type instead.');
+      } else {
+        onError('Could not capture voice input. Please try again or type.');
+      }
+      finalize();
     };
     recognition.onend = () => {
-      onEnd();
+      finalize();
     };
     recognition.start();
     return () => {
@@ -110,6 +131,7 @@ export function startVoiceSearch(
       } catch {
         // Ignore stop errors
       }
+      finalize();
     };
   } catch {
     onError('Unable to start microphone voice input.');

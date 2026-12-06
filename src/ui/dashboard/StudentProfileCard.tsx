@@ -20,6 +20,13 @@ export function StudentProfileCard({
   onEditProfile,
 }: StudentProfileCardProps) {
   const clampedPct = Math.min(100, Math.max(0, Math.round(completionPercent)));
+  const initials =
+    name
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() ?? '')
+      .join('') || 'ST';
 
   return (
     <section
@@ -28,11 +35,12 @@ export function StudentProfileCard({
     >
       <div>
         <div className="flex items-center gap-3.5">
-          <img
-            src="/images/card-girl-student.jpg"
-            alt={name}
-            className="h-14 w-14 shrink-0 rounded-full object-cover object-top ring-2 ring-[#DCEAFF]"
-          />
+          <div
+            aria-label={name}
+            className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#1455E8] to-[#38BDF8] text-base font-extrabold text-white ring-2 ring-[#DCEAFF]"
+          >
+            {initials}
+          </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <p className="truncate text-[16px] font-bold text-[#101D3A]">

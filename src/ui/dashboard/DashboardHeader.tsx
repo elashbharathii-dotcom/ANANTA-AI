@@ -185,11 +185,17 @@ export function DashboardHeader({
               onClick={() => setMenuOpen((v) => !v)}
               className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-white/90 py-1 pl-1 pr-2 shadow-xs transition-colors hover:border-[#1455E8]"
             >
-              <img
-                src="/images/card-girl-student.jpg"
-                alt={studentName}
-                className="h-8 w-8 rounded-full object-cover object-top"
-              />
+              <div
+                aria-label={currentUser ? currentUser.displayName : studentName}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#1455E8] to-[#38BDF8] text-[11px] font-bold text-white"
+              >
+                {((currentUser ? currentUser.displayName : studentName)
+                  .trim()
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((p) => p[0]?.toUpperCase() ?? '')
+                  .join('')) || 'ST'}
+              </div>
               <ChevronDown className="h-3.5 w-3.5 text-[#60718F]" aria-hidden="true" />
             </button>
 

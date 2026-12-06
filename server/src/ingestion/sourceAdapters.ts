@@ -251,6 +251,109 @@ function makePortalAdapter(config: {
   };
 }
 
+export interface PortalIntegrationCapability {
+  sourceId: string;
+  portalName: string;
+  officialUrl: string;
+  authorizedApiAvailable: boolean;
+  integrationMode: 'guided_portal' | 'official_api' | 'authorised_portal';
+  requiresHumanAuthOrOtp: boolean;
+  loginMethods: string[];
+  honestDisclosure: string;
+}
+
+export const OFFICIAL_PORTAL_CAPABILITIES: readonly PortalIntegrationCapability[] = [
+  {
+    sourceId: 'nsp_india',
+    portalName: 'National Scholarship Portal (NSP)',
+    officialUrl: 'https://scholarships.gov.in',
+    authorizedApiAvailable: false,
+    integrationMode: 'guided_portal',
+    requiresHumanAuthOrOtp: true,
+    loginMethods: ['NSP OTR ID', 'Aadhaar FaceAuth / eKYC', 'APAAR ID'],
+    honestDisclosure:
+      'Public third-party submission API is not offered by NSP. ANANTA AI checks eligibility, organizes documents, and guides step-by-step submission; students log in and submit directly on scholarships.gov.in.',
+  },
+  {
+    sourceId: 'tn_edistrict',
+    portalName: 'Tamil Nadu e-District & SSP / UMIS Portals',
+    officialUrl: 'https://edistrict.tn.gov.in',
+    authorizedApiAvailable: false,
+    integrationMode: 'guided_portal',
+    requiresHumanAuthOrOtp: true,
+    loginMethods: ['TN e-Sevai / e-District Citizen Login', 'UMIS Student ID', 'SSP Institutional Login'],
+    honestDisclosure:
+      'No public third-party API exists for TN e-District or SSP submissions. Students submit personally via official Tamil Nadu portals after preparing certificates and bonafide details in ANANTA AI.',
+  },
+  {
+    sourceId: 'tn_pudhumai_penn',
+    portalName: 'Tamil Nadu Pudhumai Penn / Tamizh Pudhalvan / BC-MBC Portals',
+    officialUrl: 'https://penkalvi.tn.gov.in',
+    authorizedApiAvailable: false,
+    integrationMode: 'guided_portal',
+    requiresHumanAuthOrOtp: true,
+    loginMethods: ['EMIS ID', 'UMIS College Portal', 'Aadhaar OTP'],
+    honestDisclosure:
+      'State direct benefit verification uses EMIS/UMIS & Aadhaar OTP inside official Tamil Nadu portals; ANANTA AI prepares checklists and tracks student-confirmed reference IDs.',
+  },
+  {
+    sourceId: 'aicte_india',
+    portalName: 'AICTE Schemes (Pragati, Saksham, Swanath via NSP)',
+    officialUrl: 'https://www.aicte-india.org',
+    authorizedApiAvailable: false,
+    integrationMode: 'guided_portal',
+    requiresHumanAuthOrOtp: true,
+    loginMethods: ['AICTE Institution Verification', 'NSP OTR Login'],
+    honestDisclosure:
+      'AICTE applications are submitted on scholarships.gov.in and verified by the student’s AICTE-approved Institution Nodal Officer.',
+  },
+  {
+    sourceId: 'ugc_aicte_institutional',
+    portalName: 'University Grants Commission (UGC) Scholarship & Fellowship Portals',
+    officialUrl: 'https://www.ugc.gov.in',
+    authorizedApiAvailable: false,
+    integrationMode: 'guided_portal',
+    requiresHumanAuthOrOtp: true,
+    loginMethods: ['NSP OTR / UGC Fellowship Portal', 'HEI Institute Verification'],
+    honestDisclosure:
+      'UGC schemes require direct applicant portal submission and Higher Education Institution (HEI) verification; ANANTA AI assists preparation only.',
+  },
+  {
+    sourceId: 'education_gov_in',
+    portalName: 'Ministry of Education (MoE Central Sector & NMMS Portals)',
+    officialUrl: 'https://www.education.gov.in',
+    authorizedApiAvailable: false,
+    integrationMode: 'guided_portal',
+    requiresHumanAuthOrOtp: true,
+    loginMethods: ['NSP OTR', 'State SCERT Exam Roll Verification'],
+    honestDisclosure:
+      'Ministry of Education scholarships run through NSP and State SCERT offices with direct student + school verification.',
+  },
+] as const;
+
+export function getPortalIntegrationCapability(
+  sourceId?: string | null,
+  officialUrl?: string | null,
+): PortalIntegrationCapability {
+  const matched = OFFICIAL_PORTAL_CAPABILITIES.find(
+    (c) =>
+      (sourceId && c.sourceId === sourceId) ||
+      (officialUrl && officialUrl.includes(new URL(c.officialUrl).hostname.replace(/^www\./, ''))),
+  );
+  if (matched) return matched;
+  return {
+    sourceId: sourceId || 'official_portal',
+    portalName: 'Official Scholarship Portal',
+    officialUrl: officialUrl || 'https://scholarships.gov.in',
+    authorizedApiAvailable: false,
+    integrationMode: 'guided_portal',
+    requiresHumanAuthOrOtp: true,
+    loginMethods: ['Applicant Portal Login / OTP / Institution Verification'],
+    honestDisclosure:
+      'No authorized public submission API is connected for this provider. ANANTA AI prepares eligibility checks, document checklists, and answers; final submission happens directly on the official portal.',
+  };
+}
+
 export class OfficialSourceAdapterRegistry {
   private readonly adapters: Map<string, OfficialSourceAdapter> = new Map();
 
@@ -436,9 +539,18 @@ export class OfficialSourceAdapterRegistry {
         sourceId: 'tn_pudhumai_penn',
         domain: 'penkalvi.tn.gov.in',
         defaultClassification: 'verified_live_opportunity' as const,
-        allowedDomains: ['penkalvi.tn.gov.in', 'www.tn.gov.in', 'ssp.tn.gov.in', 'adw.tn.gov.in'],
+        allowedDomains: ['penkalvi.tn.gov.in', 'www.tn.gov.in', 'ssp.tn.gov.in', 'adw.tn.gov.in', 'bcmbcmw.tn.gov.in'],
         officialUrl: 'https://www.tn.gov.in',
         organisationName: 'Tamil Nadu Scholarship Portals',
+      },
+      {
+        adapterId: 'TnEdistrictSourceAdapter',
+        sourceId: 'tn_edistrict',
+        domain: 'edistrict.tn.gov.in',
+        defaultClassification: 'verified_live_opportunity' as const,
+        allowedDomains: ['edistrict.tn.gov.in', 'ssp.tn.gov.in', 'umis.tn.gov.in', 'www.tn.gov.in', 'bcmbcmw.tn.gov.in'],
+        officialUrl: 'https://edistrict.tn.gov.in',
+        organisationName: 'Tamil Nadu e-District & State Scholarship Portal',
       },
       {
         adapterId: 'OdishaStateAdapter',

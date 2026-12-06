@@ -44,6 +44,8 @@ export interface ConfirmationEvidence {
 }
 
 export type PortalStatus =
+  | 'not_started'
+  | 'in_progress'
   | 'drafting'
   | 'awaiting_final_confirmation'
   | 'missing_documents'
@@ -62,6 +64,101 @@ export type PortalStatus =
   | 'approved'
   | 'rejected'
   | 'withdrawn';
+
+export type CanonicalApplicationStatus =
+  | 'DISCOVERED'
+  | 'ELIGIBILITY_CHECKED'
+  | 'ELIGIBLE'
+  | 'IN_PROGRESS'
+  | 'DOCUMENTS_PENDING'
+  | 'READY_FOR_REVIEW'
+  | 'READY_TO_SUBMIT'
+  | 'SUBMITTED'
+  | 'CONFIRMATION_PENDING'
+  | 'CONFIRMED'
+  | 'UNDER_REVIEW'
+  | 'SHORTLISTED'
+  | 'AWARDED'
+  | 'REJECTED'
+  | 'WITHDRAWN'
+  | 'EXPIRED';
+
+export function toCanonicalApplicationStatus(
+  portalStatus: PortalStatus | string,
+  confirmedByProvider = false,
+): CanonicalApplicationStatus {
+  switch (portalStatus) {
+    case 'not_started':
+      return 'DISCOVERED';
+    case 'in_progress':
+    case 'draft':
+    case 'drafting':
+      return 'IN_PROGRESS';
+    case 'preparing':
+    case 'missing_documents':
+    case 'additional_information_required':
+    case 'defective_application':
+      return 'DOCUMENTS_PENDING';
+    case 'ready_for_review':
+      return 'READY_FOR_REVIEW';
+    case 'awaiting_final_confirmation':
+    case 'submission_failed':
+      return 'READY_TO_SUBMIT';
+    case 'submitted':
+      return confirmedByProvider ? 'CONFIRMED' : 'CONFIRMATION_PENDING';
+    case 'under_review':
+    case 'institute_verification':
+    case 'department_verification':
+      return 'UNDER_REVIEW';
+    case 'approved':
+    case 'renewal_due':
+      return 'AWARDED';
+    case 'rejected':
+      return 'REJECTED';
+    case 'withdrawn':
+      return 'WITHDRAWN';
+    default:
+      return 'IN_PROGRESS';
+  }
+}
+
+const PRE_SUBMISSION_STATUSES = new Set<string>([
+  'not_started',
+  'in_progress',
+  'draft',
+  'drafting',
+  'preparing',
+  'missing_documents',
+  'ready_for_review',
+  'awaiting_final_confirmation',
+  'submission_failed',
+  'defective_application',
+]);
+
+const TERMINAL_OUTCOME_STATUSES = new Set<string>(['approved', 'rejected']);
+
+export function assertValidApplicationTransition(
+  previousStatus: string,
+  nextStatus: PortalStatus,
+  actorType: StatusHistoryActorType = 'student',
+): void {
+  if (previousStatus === nextStatus) return;
+  if (actorType !== 'admin' && actorType !== 'portal_webhook') {
+    if (PRE_SUBMISSION_STATUSES.has(previousStatus) && (nextStatus === 'approved' || nextStatus === 'rejected')) {
+      throw new Error(
+        `INVALID_STATUS_TRANSITION: Cannot move application from "${previousStatus}" directly to "${nextStatus}" before submission & review.`,
+      );
+    }
+    if (
+      TERMINAL_OUTCOME_STATUSES.has(previousStatus) &&
+      PRE_SUBMISSION_STATUSES.has(nextStatus)
+    ) {
+      throw new Error(
+        `INVALID_STATUS_TRANSITION: Cannot revert decided application from "${previousStatus}" back to "${nextStatus}".`,
+      );
+    }
+  }
+}
 
 export type ApplicationStage =
   | 'discovered'
@@ -680,6 +777,8 @@ export class ApplicationRepository {
     },
   ): Promise<{ applicationId: string; portalStatus: PortalStatus }> {
     const stageMap: Partial<Record<PortalStatus, ApplicationStage>> = {
+      not_started: 'discovered',
+      in_progress: 'in_progress',
       draft: 'in_progress',
       drafting: 'in_progress',
       preparing: 'gathering_documents',
@@ -726,8 +825,15 @@ export class ApplicationRepository {
         throw new Error(`Application "${applicationId}" not found.`);
       }
 
+      assertValidApplicationTransition(
+        prev.portal_status,
+        input.portalStatus,
+        input.actorType ?? 'admin',
+      );
+
       const requiresEvidence =
         input.portalStatus === 'submitted' ||
+        input.portalStatus === 'under_review' ||
         input.portalStatus === 'approved' ||
         input.portalStatus === 'rejected';
       const hasExistingEvidence = Boolean(prev.receipt_reference || prev.confirmation_evidence);
@@ -761,6 +867,11 @@ export class ApplicationRepository {
       const effectiveReceipt =
         cleanReceipt ?? effectiveEvidence?.receiptReference ?? null;
 
+      const providerConfirmedUpdate =
+        input.actorType === 'portal_webhook' ||
+        effectiveEvidence?.evidenceType === 'official_api_receipt' ||
+        effectiveEvidence?.evidenceType === 'partner_confirmation';
+
       await tx.query(
         `UPDATE user_applications
          SET portal_status = $2,
@@ -770,8 +881,8 @@ export class ApplicationRepository {
              renewal_date = COALESCE($6, renewal_date),
              receipt_reference = COALESCE($7, receipt_reference),
              confirmation_evidence = COALESCE($8::jsonb, confirmation_evidence),
-             confirmed_by_provider = CASE WHEN $7 IS NOT NULL OR $8 IS NOT NULL THEN TRUE ELSE confirmed_by_provider END,
-             applied_at = CASE WHEN $2 = 'submitted' AND applied_at IS NULL THEN NOW() ELSE applied_at END,
+             confirmed_by_provider = CASE WHEN $9::boolean THEN TRUE ELSE confirmed_by_provider END,
+             applied_at = CASE WHEN $2 = 'submitted' AND applied_at IS NULL THEN COALESCE($10::timestamptz, NOW()) ELSE applied_at END,
              client_updated_at = NOW()
          WHERE application_id = $1::uuid`,
         [
@@ -783,6 +894,8 @@ export class ApplicationRepository {
           input.renewalDateIso ?? null,
           effectiveReceipt,
           effectiveEvidence ? JSON.stringify(effectiveEvidence) : null,
+          providerConfirmedUpdate,
+          effectiveEvidence?.capturedAtIso ?? null,
         ],
       );
 
@@ -836,7 +949,7 @@ export class ApplicationRepository {
     syncSubjectId: string;
     userId?: string | null;
     opportunityId: string;
-    portalStatus?: 'draft' | 'preparing' | 'ready_for_review';
+    portalStatus?: 'not_started' | 'in_progress' | 'draft' | 'preparing' | 'ready_for_review';
     cycleLabel?: string | null;
     draftPayload: {
       personalStatement?: string;
@@ -1168,9 +1281,13 @@ export class ApplicationRepository {
              stage = $3,
              receipt_reference = $4,
              confirmation_evidence = $5::jsonb,
-             confirmed_by_provider = TRUE,
+             confirmed_by_provider = CASE
+               WHEN $6 = 'official_api' OR ($5::jsonb ->> 'evidenceType') IN ('official_api_receipt', 'partner_confirmation')
+                 THEN TRUE
+               ELSE FALSE
+             END,
              submission_method = COALESCE($6, submission_method, 'guided_portal'),
-             applied_at = COALESCE(applied_at, NOW()),
+             applied_at = COALESCE($8::timestamptz, applied_at, NOW()),
              verification_notes = $7,
              client_updated_at = NOW()
          WHERE application_id = $1::uuid`,
@@ -1182,6 +1299,7 @@ export class ApplicationRepository {
           JSON.stringify(sanitizedEvidence),
           input.submissionMethod ?? null,
           `Confirmed submission evidence recorded (${cleanRef})`,
+          sanitizedEvidence.capturedAtIso,
         ],
       );
 
@@ -1527,6 +1645,10 @@ export class ApplicationRepository {
       receiptReference: r.receipt_reference,
       portalName: r.portal_name ?? 'Official Portal',
       portalStatus: r.portal_status,
+      canonicalStatus: toCanonicalApplicationStatus(
+        r.portal_status,
+        Boolean(r.confirmed_by_provider),
+      ),
       stage: r.stage,
       submissionMethod: r.submission_method ?? 'guided_portal',
       confirmationEvidence: r.confirmation_evidence ?? null,

@@ -307,7 +307,9 @@ export function OpportunityRadar({
                           {opportunity.verificationStatus === 'officially_verified' &&
                           opportunity.lastVerifiedAt !== null
                             ? `Verified: ${new Date(opportunity.lastVerifiedAt).toLocaleDateString()}`
-                            : 'Sample fixture (unverified placeholder)'}
+                            : opportunity.isSampleFixture
+                              ? 'Sample fixture (offline fallback)'
+                              : 'Verification pending'}
                         </span>
                         {safeUrl && (
                           <a

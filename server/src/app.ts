@@ -32,6 +32,10 @@ import { AutonomousScholarshipAgent } from './agents/autonomousScholarshipAgent.
 import { EnterpriseDataIntelligenceSuite } from './agents/dataIntelligenceAgents.js';
 import { SEVEN_AGENT_ROSTER, SevenAgentCoordinator, TWELVE_AGENT_ROSTER } from './agents/sevenAgentPipeline.js';
 import { IngestionPipeline } from './ingestion/pipeline.js';
+import {
+  OFFICIAL_PORTAL_CAPABILITIES,
+  OfficialSourceAdapterRegistry,
+} from './ingestion/sourceAdapters.js';
 import type { OfficialApiAdapter } from './execution/adapters.js';
 import {
   ApplicationRepository,
@@ -171,7 +175,7 @@ export async function createServerApp(options: {
   const geminiResearchAgent = new GeminiScholarshipResearchAgent(db, geminiProvider, geminiService);
   const geminiEligibilityAgent = new GeminiEligibilityAgent(db, geminiProvider);
   const stage6Hub = new Stage6GeminiAgentHub(db, geminiProvider);
-  const aiProvider = createAiProvider(env);
+  const aiProvider = createAiProvider(env, geminiProvider);
   const core = new AnantaCoreOrchestrator(db, aiProvider, {
     aiTimeoutMs: env.AI_TIMEOUT_MS,
     geminiProvider,
@@ -312,7 +316,11 @@ export async function createServerApp(options: {
       authCapabilities: authService.getAuthCapabilities(),
       ...(supabaseProbe ? { supabaseProbe } : {}),
       geminiConfigured: geminiService.isConfigured(),
+      geminiModel: geminiService.model,
+      geminiLiveModel: geminiService.liveModel,
       aiProvider: aiProvider.providerId,
+      aiProviderMode: env.AI_PROVIDER_MODE,
+      fallbackProvider: 'deterministic_only',
       catalogCount: Number(countRes.rows[0]?.cnt ?? 0),
       catalogVerifiedCount: Number(verifiedRes.rows[0]?.cnt ?? 0),
       educationStatsCount: Number(statsRes.rows[0]?.cnt ?? 0),
@@ -408,6 +416,8 @@ export async function createServerApp(options: {
       integrations: {
         supabaseConfigured: isSupabaseConfigured(env),
         geminiConfigured: geminiService.isConfigured(),
+        aiProvider: aiProvider.providerId,
+        aiProviderMode: env.AI_PROVIDER_MODE,
         googleOAuthConfigured: oauthStatus.configured,
         googleOAuthRedirectConfigured: Boolean(env.GOOGLE_REDIRECT_URI.trim()),
         smtpConfigured: Boolean(env.SMTP_HOST.trim() && env.SMTP_FROM.trim()),
@@ -1335,6 +1345,7 @@ export async function createServerApp(options: {
       possibly_eligible: 0,
       more_information_required: 0,
       not_eligible: 0,
+      eligibility_cannot_be_verified: 0,
     };
     for (const r of out.results) {
       summary[r.evaluation.status] += 1;
@@ -1395,6 +1406,10 @@ export async function createServerApp(options: {
   });
 
   // Student-Owned Saved Scholarships & Application Lifecycle CRUD (Strictly Authenticated/Subject-Isolated)
+  const requireVerifiedSession =
+    env.REQUIRE_SESSION_AUTH === 'true' ||
+    (env.REQUIRE_SESSION_AUTH === 'auto' && env.NODE_ENV === 'production');
+
   const resolveOwnedSubject = async (
     req: FastifyRequest,
     reply: FastifyReply,
@@ -1410,6 +1425,14 @@ export async function createServerApp(options: {
     const querySubject =
       querySubjectRaw && z.string().uuid().safeParse(querySubjectRaw).success ? querySubjectRaw : null;
     const requestedSubject = explicitSubjectId ?? querySubject ?? headerSubject;
+
+    if (requireVerifiedSession && !user) {
+      void reply.code(401).send({
+        error: 'SESSION_AUTH_REQUIRED',
+        message: 'Authenticated bearer session is required in production mode.',
+      });
+      return null;
+    }
 
     if (user && requestedSubject && requestedSubject !== user.syncSubjectId && user.role !== 'admin') {
       void reply.code(403).send({
@@ -1609,7 +1632,12 @@ export async function createServerApp(options: {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to update application status.';
-      return reply.code(422).send({ error: 'EVIDENCE_REQUIRED_FOR_SUBMISSION', message: msg });
+      return reply.code(422).send({
+        error: msg.includes('INVALID_STATUS_TRANSITION')
+          ? 'INVALID_STATUS_TRANSITION'
+          : 'EVIDENCE_REQUIRED_FOR_SUBMISSION',
+        message: msg,
+      });
     }
   });
 
@@ -1641,6 +1669,53 @@ export async function createServerApp(options: {
   app.get('/api/v1/sources', async () => {
     const sources = await repo.listSources();
     return { sources };
+  });
+
+  app.get('/api/v1/sources/portals', async () => {
+    const sources = await repo.listSources();
+    return {
+      portals: OFFICIAL_PORTAL_CAPABILITIES,
+      registeredSourcesCount: sources.length,
+    };
+  });
+
+  app.post('/api/v1/sources/probe-live', { preHandler: requireAdmin }, async (req, reply) => {
+    const parsed = z
+      .object({
+        sourceIds: z.array(z.string().min(1)).max(20).optional(),
+        performNetworkCheck: z.boolean().default(false),
+        timeoutMs: z.number().int().min(1000).max(10000).default(4500),
+      })
+      .safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'INVALID_PROBE_PAYLOAD', issues: parsed.error.issues });
+    }
+    const sources = await repo.listSources();
+    const targets = parsed.data.sourceIds?.length
+      ? sources.filter((s) => parsed.data.sourceIds!.includes(s.sourceId))
+      : sources;
+    const registry = new OfficialSourceAdapterRegistry(db);
+    const checks = [];
+    for (const src of targets) {
+      const res = await registry.runSyncWithAudit(src, {
+        performNetworkCheck: parsed.data.performNetworkCheck,
+        timeoutMs: parsed.data.timeoutMs,
+      });
+      if (res.httpStatus !== null) {
+        await db.query(
+          `UPDATE opportunities
+           SET last_url_check_at = NOW(), last_url_http_status = $2, updated_at = NOW()
+           WHERE source_id = $1`,
+          [src.sourceId, res.httpStatus],
+        );
+      }
+      checks.push(res);
+    }
+    return {
+      checkedCount: checks.length,
+      networkProbed: parsed.data.performNetworkCheck,
+      checks,
+    };
   });
 
   app.get('/api/v1/catalog/stats', async () => {
@@ -1760,9 +1835,13 @@ export async function createServerApp(options: {
         };
       }
 
+      const requireAuthForSavedApps =
+        env.REQUIRE_SESSION_AUTH === 'true' ||
+        (env.REQUIRE_SESSION_AUTH === 'auto' && env.NODE_ENV === 'production');
       const chatOutcome = await core.runAssistantChat(
         { ...parsed.data, message: guard.sanitizedText },
         '/api/v1/assistant/chat',
+        requireAuthForSavedApps ? (user?.syncSubjectId ?? null) : subjectId,
       );
       let sessionId: string | undefined = parsed.data.sessionId;
 
@@ -2504,8 +2583,12 @@ export async function createServerApp(options: {
   };
 
   app.get('/api/v1/universal/status', async (req) => {
-    const probe = (req.query as { probe?: string })?.probe === 'true';
-    const connectivity = probe ? await geminiService.checkConnectivity() : null;
+    const query = (req.query as { probe?: string; refresh?: string }) ?? {};
+    const probe = query.probe === 'true';
+    const refresh = query.refresh === 'true';
+    const connectivity = probe
+      ? await geminiService.checkConnectivity({ forceRefresh: refresh, includeLiveCheck: true })
+      : null;
     return {
       geminiConfigured: geminiService.isConfigured(),
       model: geminiService.model,
@@ -2744,14 +2827,52 @@ export async function createServerApp(options: {
 
   // Centralized Google Gemini Provider, Research, Eligibility & OAuth Status Routes
   app.get('/api/v1/gemini/status', async (req) => {
-    const probe = (req.query as { probe?: string })?.probe === 'true';
+    const query = (req.query as { probe?: string; refresh?: string; live?: string }) ?? {};
+    const skipProbe = query.probe === 'false';
+    const forceRefresh = query.refresh === 'true';
+    const includeLiveCheck = query.live === 'true' || query.probe === 'true';
     const envCheck = validateGeminiEnv(env);
-    const connectivity = probe ? await geminiService.checkConnectivity() : null;
+    const publicStatus = geminiProvider.getPublicStatus();
+
+    const connectivity = !skipProbe
+      ? await geminiService.checkConnectivity({
+          forceRefresh,
+          includeLiveCheck,
+        })
+      : {
+          geminiConfigured: publicStatus.configured,
+          connected: false,
+          status: envCheck.missing.includes('GEMINI_API_KEY')
+            ? ('API_KEY_MISSING' as const)
+            : !envCheck.valid
+              ? ('MODEL_NOT_SUPPORTED' as const)
+              : ('SERVICE_UNAVAILABLE' as const),
+          model: publicStatus.model,
+          liveModel: publicStatus.liveModel,
+          liveApiVersion: publicStatus.liveApiVersion,
+          error: envCheck.valid ? null : envCheck.errorMessage,
+          checkedAt: new Date().toISOString(),
+        };
+
+    const effectiveStatus = envCheck.missing.includes('GEMINI_API_KEY')
+      ? 'API_KEY_MISSING'
+      : !envCheck.valid
+        ? 'MODEL_NOT_SUPPORTED'
+        : connectivity.status;
+
     return {
-      ...geminiProvider.getPublicStatus(),
+      ...publicStatus,
+      geminiConfigured: connectivity.geminiConfigured,
+      connected: envCheck.valid ? connectivity.connected : false,
+      status: effectiveStatus,
+      error: envCheck.valid ? connectivity.error : envCheck.errorMessage,
+      checkedAt: connectivity.checkedAt,
+      liveSupported: connectivity.liveSupported,
+      latencyMs: connectivity.latencyMs,
+      cached: connectivity.cached ?? false,
       envValid: envCheck.valid,
       validationError: envCheck.valid ? null : envCheck.errorMessage,
-      connectivity,
+      connectivity: skipProbe ? null : connectivity,
     };
   });
 
@@ -3225,6 +3346,8 @@ export async function createServerApp(options: {
   // Stage 8: Real Scholarship Application, Gemini Preparation & Tracking API
   // =========================================================================
   const STAGE8_STATUSES = [
+    'not_started',
+    'in_progress',
     'draft',
     'preparing',
     'ready_for_review',
@@ -3326,7 +3449,9 @@ export async function createServerApp(options: {
       .object({
         syncSubjectId: z.string().uuid().optional(),
         opportunityId: z.string().uuid(),
-        portalStatus: z.enum(['draft', 'preparing', 'ready_for_review']).default('preparing'),
+        portalStatus: z
+          .enum(['not_started', 'in_progress', 'draft', 'preparing', 'ready_for_review'])
+          .default('preparing'),
         cycleLabel: z.string().min(1).max(80).optional(),
         draftPayload: z.object({
           personalStatement: z.string().max(5000).optional(),
@@ -3544,8 +3669,13 @@ export async function createServerApp(options: {
         actorId: owner.userId ?? owner.syncSubjectId,
       });
     } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Status update rejected.';
-      return reply.code(422).send({ error: 'EVIDENCE_REQUIRED_FOR_SUBMISSION', message: msg });
+      const msg = err instanceof Error ? err.message : 'Status update rejected.';
+      return reply.code(422).send({
+        error: msg.includes('INVALID_STATUS_TRANSITION')
+          ? 'INVALID_STATUS_TRANSITION'
+          : 'EVIDENCE_REQUIRED_FOR_SUBMISSION',
+        message: msg,
+      });
     }
   });
 

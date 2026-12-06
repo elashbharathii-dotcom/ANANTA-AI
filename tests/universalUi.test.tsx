@@ -98,8 +98,8 @@ describe('UniversalIntelligenceWorkspace UI', () => {
         return new Response(
           JSON.stringify({
             geminiConfigured: false,
-            model: 'gemini-3.8-flash',
-            liveModel: 'gemini-live-2.5-flash-native-audio',
+            model: 'gemini-3.5-flash-lite',
+            liveModel: 'gemini-3.8-live',
             tools: ['searchScholarships', 'saveScholarship'],
             domains: [{ domainId: 'education_scholarships', title: 'Education & Scholarships', active: true, safetyPolicy: 'Verified' }],
             connectivity: null,
@@ -174,5 +174,44 @@ describe('UniversalIntelligenceWorkspace UI', () => {
       String(u).includes('/api/v1/universal/execute-tool'),
     );
     expect(executeCalls).toHaveLength(1);
+  });
+
+  it('displays classified connectivity failures honestly instead of claiming Gemini is Ready when probe fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          geminiConfigured: true,
+          model: 'gemini-3.5-flash-lite',
+          liveModel: 'gemini-3.8-live',
+          tools: [],
+          domains: [],
+          connectivity: {
+            geminiConfigured: true,
+            connected: false,
+            status: 'MODEL_NOT_FOUND',
+            error: 'MODEL_NOT_FOUND: deprecated model',
+            checkedAt: new Date().toISOString(),
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+
+    render(
+      <UniversalIntelligenceWorkspace
+        locale="en"
+        attributes={[]}
+        documents={[]}
+        syncSubjectId="11111111-1111-4000-8000-111111111111"
+        currentUser={null}
+        authToken={null}
+        onOpenDetail={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Gemini MODEL_NOT_FOUND \(Deterministic Mode\)/i)).toBeInTheDocument();
+    });
   });
 });

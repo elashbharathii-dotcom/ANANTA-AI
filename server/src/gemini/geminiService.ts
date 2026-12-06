@@ -1,8 +1,26 @@
-import { GoogleGenAI, Type, type FunctionDeclaration, type Part, type Schema } from '@google/genai';
+import {
+  GoogleGenAI,
+  Modality,
+  Type,
+  type Content,
+  type FunctionDeclaration,
+  type LiveCallbacks,
+  type Part,
+  type Schema,
+  type Session,
+} from '@google/genai';
 import mammoth from 'mammoth';
 import pdfParse from 'pdf-parse';
 import type { SqlDatabase } from '../db/database.js';
-import type { AppEnv } from '../config/env.js';
+import { validateGeminiEnv, type AppEnv } from '../config/env.js';
+import {
+  classifyGeminiError,
+  DEFAULT_GEMINI_LIVE_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  GEMINI_LIVE_API_VERSION,
+  sanitizeGeminiErrorMessage,
+  type GeminiDiagnosticStatus,
+} from './geminiProvider.js';
 import {
   ALLOWED_UNIVERSAL_MIME_TYPES,
   MAX_UNIVERSAL_FILE_BYTES,
@@ -14,11 +32,18 @@ import {
 export interface GeminiConnectivityReport {
   geminiConfigured: boolean;
   connected: boolean;
+  status: GeminiDiagnosticStatus;
   model: string;
   liveModel: string;
+  liveSupported?: boolean;
+  liveApiVersion?: string;
+  latencyMs?: number;
+  cached?: boolean;
   error: string | null;
   checkedAt: string;
 }
+
+const CONNECTIVITY_CACHE_TTL_MS = 60_000;
 
 export interface ParsedMultimodalDocument {
   name: string;
@@ -233,8 +258,11 @@ export class GeminiService {
   private readonly apiKey: string;
   readonly model: string;
   readonly liveModel: string;
+  private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private readonly client: GoogleGenAI | null;
+  private readonly liveClient: GoogleGenAI | null;
+  private connectivityCache: { expiresAt: number; report: GeminiConnectivityReport } | null = null;
 
   constructor(
     private readonly db: SqlDatabase,
@@ -243,20 +271,45 @@ export class GeminiService {
       'GEMINI_API_KEY' | 'GEMINI_MODEL' | 'GEMINI_API_BASE_URL' | 'GEMINI_LIVE_MODEL' | 'GEMINI_TIMEOUT_MS'
     >,
   ) {
-    this.apiKey = env.GEMINI_API_KEY.trim();
-    this.model = env.GEMINI_MODEL.trim();
-    this.liveModel = env.GEMINI_LIVE_MODEL.trim();
+    const validation = validateGeminiEnv(env);
+    this.apiKey = validation.missing.includes('GEMINI_API_KEY') ? '' : env.GEMINI_API_KEY.trim();
+    this.model = (env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL;
+    this.liveModel = (env.GEMINI_LIVE_MODEL || DEFAULT_GEMINI_LIVE_MODEL).trim() || DEFAULT_GEMINI_LIVE_MODEL;
     this.timeoutMs = env.GEMINI_TIMEOUT_MS;
-    const baseUrl = (env.GEMINI_API_BASE_URL ?? '').trim();
-    this.client = this.apiKey
-      ? new GoogleGenAI(
-          baseUrl ? { apiKey: this.apiKey, httpOptions: { baseUrl } } : { apiKey: this.apiKey },
-        )
-      : null;
+    this.baseUrl = (env.GEMINI_API_BASE_URL ?? '').trim();
+
+    if (!this.apiKey) {
+      this.client = null;
+      this.liveClient = null;
+    } else {
+      this.client = new GoogleGenAI(
+        this.baseUrl ? { apiKey: this.apiKey, httpOptions: { baseUrl: this.baseUrl } } : { apiKey: this.apiKey },
+      );
+      // `@google/genai` Live API (`bidiGenerateContent`) requires `v1beta` rather than default `v1`
+      this.liveClient = new GoogleGenAI({
+        apiKey: this.apiKey,
+        httpOptions: {
+          apiVersion: GEMINI_LIVE_API_VERSION,
+          ...(this.baseUrl ? { baseUrl: this.baseUrl } : {}),
+        },
+      });
+    }
   }
 
   isConfigured(): boolean {
     return Boolean(this.client && this.model);
+  }
+
+  getSdkClient(): GoogleGenAI | null {
+    return this.client;
+  }
+
+  getLiveSdkClient(): GoogleGenAI | null {
+    return this.liveClient;
+  }
+
+  clearConnectivityCache(): void {
+    this.connectivityCache = null;
   }
 
   private async logExecution(entry: {
@@ -293,7 +346,9 @@ export class GeminiService {
   private async withRetryAndTimeout<T>(
     operation: () => Promise<T>,
     maxRetries = 1,
+    overrideTimeoutMs?: number,
   ): Promise<T> {
+    const effectiveTimeout = Math.max(250, overrideTimeoutMs ?? this.timeoutMs);
     let lastErr: unknown;
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -303,13 +358,13 @@ export class GeminiService {
           new Promise<T>((_, reject) => {
             timer = setTimeout(() => {
               reject(new Error('GEMINI_TIMEOUT'));
-            }, this.timeoutMs);
+            }, effectiveTimeout);
           }),
         ]);
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : '';
-        if (attempt < maxRetries && /429|503|TIMEOUT/i.test(msg)) {
+        if (attempt < maxRetries && /429|503|UNAVAILABLE|TIMEOUT/i.test(msg)) {
           await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
           continue;
         }
@@ -321,67 +376,331 @@ export class GeminiService {
     throw lastErr;
   }
 
-  async checkConnectivity(traceId = `probe_${Date.now()}`): Promise<GeminiConnectivityReport> {
+  /**
+   * Verifies that the configured Live model (`GEMINI_LIVE_MODEL`) exists on the `v1beta`
+   * endpoint and supports `bidiGenerateContent`. Optionally performs a setup handshake test.
+   */
+  async verifyLiveModelSupport(options?: {
+    probeHandshake?: boolean;
+    timeoutMs?: number;
+  }): Promise<{
+    liveSupported: boolean;
+    liveModel: string;
+    apiVersion: string;
+    handshakeCompleted: boolean;
+    status: GeminiDiagnosticStatus;
+    error: string | null;
+  }> {
+    if (!this.liveClient) {
+      return {
+        liveSupported: false,
+        liveModel: this.liveModel,
+        apiVersion: GEMINI_LIVE_API_VERSION,
+        handshakeCompleted: false,
+        status: 'API_KEY_MISSING',
+        error: 'GEMINI_API_KEY is not configured in server environment.',
+      };
+    }
+
+    const probeTimeout = Math.min(options?.timeoutMs ?? 4500, this.timeoutMs);
+    try {
+      const info = await this.withRetryAndTimeout(
+        () => this.liveClient!.models.get({ model: this.liveModel }),
+        0,
+        probeTimeout,
+      );
+      const actions = info.supportedActions ?? [];
+      const supportsBidi = actions.includes('bidiGenerateContent');
+      if (!supportsBidi) {
+        return {
+          liveSupported: false,
+          liveModel: this.liveModel,
+          apiVersion: GEMINI_LIVE_API_VERSION,
+          handshakeCompleted: false,
+          status: 'MODEL_NOT_SUPPORTED',
+          error: `Model "${this.liveModel}" does not advertise bidiGenerateContent on ${GEMINI_LIVE_API_VERSION}.`,
+        };
+      }
+
+      if (!options?.probeHandshake) {
+        return {
+          liveSupported: true,
+          liveModel: this.liveModel,
+          apiVersion: GEMINI_LIVE_API_VERSION,
+          handshakeCompleted: false,
+          status: 'CONNECTED',
+          error: null,
+        };
+      }
+
+      const handshake = await this.probeLiveHandshake(probeTimeout);
+      return {
+        liveSupported: handshake.ok,
+        liveModel: this.liveModel,
+        apiVersion: GEMINI_LIVE_API_VERSION,
+        handshakeCompleted: handshake.ok,
+        status: handshake.status,
+        error: handshake.error,
+      };
+    } catch (err) {
+      const classified = classifyGeminiError(err);
+      return {
+        liveSupported: false,
+        liveModel: this.liveModel,
+        apiVersion: GEMINI_LIVE_API_VERSION,
+        handshakeCompleted: false,
+        status: classified.status,
+        error: `${classified.errorCode}: ${classified.message}`,
+      };
+    }
+  }
+
+  private async probeLiveHandshake(timeoutMs: number): Promise<{
+    ok: boolean;
+    status: GeminiDiagnosticStatus;
+    error: string | null;
+  }> {
+    if (!this.liveClient) {
+      return {
+        ok: false,
+        status: 'API_KEY_MISSING',
+        error: 'GEMINI_API_KEY is not configured in server environment.',
+      };
+    }
+
+    return await new Promise((resolve) => {
+      let settled = false;
+      let sessionRef: Session | null = null;
+      const finish = (res: { ok: boolean; status: GeminiDiagnosticStatus; error: string | null }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          sessionRef?.close();
+        } catch {
+          // ignore close errors during probe cleanup
+        }
+        resolve(res);
+      };
+
+      const timer = setTimeout(() => {
+        finish({
+          ok: false,
+          status: 'REQUEST_TIMEOUT',
+          error: 'Live API WebSocket handshake timed out.',
+        });
+      }, timeoutMs);
+
+      this.liveClient!.live
+        .connect({
+          model: this.liveModel,
+          config: { responseModalities: [Modality.AUDIO] },
+          callbacks: {
+            onopen: () => {},
+            onmessage: (msg) => {
+              if (msg.setupComplete) {
+                finish({ ok: true, status: 'CONNECTED', error: null });
+              }
+            },
+            onerror: (err) => {
+              const classified = classifyGeminiError(err);
+              finish({
+                ok: false,
+                status: classified.status,
+                error: `${classified.errorCode}: ${classified.message}`,
+              });
+            },
+            onclose: (ev) => {
+              if (!settled) {
+                const reason = sanitizeGeminiErrorMessage(ev?.reason || `WebSocket closed (${ev?.code ?? 'unknown'})`);
+                const classified = classifyGeminiError(reason);
+                finish({
+                  ok: false,
+                  status: classified.status,
+                  error: `${classified.errorCode}: ${reason}`,
+                });
+              }
+            },
+          },
+        })
+        .then((session) => {
+          sessionRef = session;
+          if (settled) {
+            try {
+              session.close();
+            } catch {
+              // ignore
+            }
+          }
+        })
+        .catch((err) => {
+          const classified = classifyGeminiError(err);
+          finish({
+            ok: false,
+            status: classified.status,
+            error: `${classified.errorCode}: ${classified.message}`,
+          });
+        });
+    });
+  }
+
+  /**
+   * Opens a server-managed Gemini Live (`v1beta` `bidiGenerateContent`) session for real-time audio.
+   */
+  async connectLiveSession(options: {
+    callbacks: LiveCallbacks;
+    systemInstruction?: string;
+    responseModalities?: Modality[];
+  }): Promise<Session> {
+    if (!this.liveClient) {
+      throw new Error('API_KEY_MISSING: GEMINI_API_KEY is not configured.');
+    }
+    return this.liveClient.live.connect({
+      model: this.liveModel,
+      config: {
+        responseModalities: options.responseModalities ?? [Modality.AUDIO],
+        outputAudioTranscription: {},
+        ...(options.systemInstruction ? { systemInstruction: options.systemInstruction } : {}),
+      },
+      callbacks: options.callbacks,
+    });
+  }
+
+  async checkConnectivity(
+    traceIdOrOptions?:
+      | string
+      | {
+          traceId?: string;
+          forceRefresh?: boolean;
+          includeLiveCheck?: boolean;
+          timeoutMs?: number;
+        },
+  ): Promise<GeminiConnectivityReport> {
+    const opts =
+      typeof traceIdOrOptions === 'string'
+        ? { traceId: traceIdOrOptions }
+        : (traceIdOrOptions ?? {});
+    const traceId = opts.traceId ?? `probe_${Date.now()}`;
     const startMs = Date.now();
+
     if (!this.client) {
       await this.logExecution({
         traceId,
         operation: 'connectivity_probe',
         status: 'not_configured',
         latencyMs: Date.now() - startMs,
-        errorCode: 'GEMINI_API_KEY_MISSING',
+        errorCode: 'API_KEY_MISSING',
       });
       return {
         geminiConfigured: false,
         connected: false,
+        status: 'API_KEY_MISSING',
         model: this.model,
         liveModel: this.liveModel,
-        error: 'GEMINI_API_KEY is not configured in server environment.',
+        liveSupported: false,
+        liveApiVersion: GEMINI_LIVE_API_VERSION,
+        latencyMs: 0,
+        cached: false,
+        error: 'API_KEY_MISSING: GEMINI_API_KEY is not configured in server environment.',
         checkedAt: new Date().toISOString(),
       };
     }
 
+    if (
+      !opts.forceRefresh &&
+      this.connectivityCache &&
+      this.connectivityCache.expiresAt > Date.now()
+    ) {
+      return {
+        ...this.connectivityCache.report,
+        cached: true,
+      };
+    }
+
+    const probeTimeoutMs = Math.min(opts.timeoutMs ?? 8000, this.timeoutMs);
+
     try {
-      const res = await this.withRetryAndTimeout(() =>
-        this.client!.models.generateContent({
-          model: this.model,
-          contents: 'Reply with OK.',
-        }),
+      const res = await this.withRetryAndTimeout(
+        () =>
+          this.client!.models.generateContent({
+            model: this.model,
+            contents: 'Reply with OK.',
+            config: {
+              temperature: 0,
+              maxOutputTokens: 8,
+            },
+          }),
+        0,
+        probeTimeoutMs,
       );
       const ok = Boolean((res.text ?? '').trim());
+      const latencyMs = Date.now() - startMs;
+
+      let liveSupported: boolean | undefined;
+      if (ok && opts.includeLiveCheck) {
+        const liveRes = await this.verifyLiveModelSupport({
+          probeHandshake: false,
+          timeoutMs: Math.min(3000, probeTimeoutMs),
+        });
+        liveSupported = liveRes.liveSupported;
+      }
+
       await this.logExecution({
         traceId,
         operation: 'connectivity_probe',
-        status: 'ok',
-        latencyMs: Date.now() - startMs,
+        status: ok ? 'ok' : 'error',
+        latencyMs,
         promptTokens: res.usageMetadata?.promptTokenCount,
         outputTokens: res.usageMetadata?.candidatesTokenCount,
+        ...(ok ? {} : { errorCode: 'EMPTY_RESPONSE' }),
       });
-      return {
+
+      const report: GeminiConnectivityReport = {
         geminiConfigured: true,
         connected: ok,
+        status: ok ? 'CONNECTED' : 'SERVICE_UNAVAILABLE',
         model: this.model,
         liveModel: this.liveModel,
-        error: ok ? null : 'Empty response from Gemini model.',
+        liveSupported,
+        liveApiVersion: GEMINI_LIVE_API_VERSION,
+        latencyMs,
+        cached: false,
+        error: ok ? null : 'SERVICE_UNAVAILABLE: Empty response from Gemini model.',
         checkedAt: new Date().toISOString(),
       };
+      this.connectivityCache = {
+        expiresAt: Date.now() + CONNECTIVITY_CACHE_TTL_MS,
+        report,
+      };
+      return report;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gemini connectivity check failed';
+      const classified = classifyGeminiError(err);
+      const latencyMs = Date.now() - startMs;
       await this.logExecution({
         traceId,
         operation: 'connectivity_probe',
-        status: msg === 'GEMINI_TIMEOUT' ? 'timeout' : 'error',
-        latencyMs: Date.now() - startMs,
-        errorCode: msg.slice(0, 80),
+        status: classified.status === 'REQUEST_TIMEOUT' ? 'timeout' : 'error',
+        latencyMs,
+        errorCode: classified.errorCode,
       });
-      return {
+      const report: GeminiConnectivityReport = {
         geminiConfigured: true,
         connected: false,
+        status: classified.status,
         model: this.model,
         liveModel: this.liveModel,
-        error: msg,
+        liveSupported: false,
+        liveApiVersion: GEMINI_LIVE_API_VERSION,
+        latencyMs,
+        cached: false,
+        error: `${classified.errorCode}: ${classified.message}`,
         checkedAt: new Date().toISOString(),
       };
+      this.connectivityCache = {
+        expiresAt: Date.now() + Math.min(CONNECTIVITY_CACHE_TTL_MS, 15_000),
+        report,
+      };
+      return report;
     }
   }
 
@@ -433,15 +752,15 @@ export class GeminiService {
         usedGemini: true,
       };
     } catch (err) {
-      const code = err instanceof Error ? err.message.slice(0, 80) : 'AUDIO_ERROR';
+      const classified = classifyGeminiError(err);
       await this.logExecution({
         traceId: input.traceId,
         operation: 'audio_transcription',
-        status: 'error',
+        status: classified.status === 'REQUEST_TIMEOUT' ? 'timeout' : 'error',
         latencyMs: Date.now() - startMs,
-        errorCode: code,
+        errorCode: classified.errorCode,
       });
-      return { transcript: '', usedGemini: false, error: code };
+      return { transcript: '', usedGemini: false, error: `${classified.errorCode}: ${classified.message}` };
     }
   }
 
@@ -498,18 +817,18 @@ export class GeminiService {
         understanding: validated,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gemini structured extraction error';
+      const classified = classifyGeminiError(err);
       await this.logExecution({
         traceId: input.traceId,
         operation: 'universal_understanding',
-        status: msg === 'GEMINI_TIMEOUT' ? 'timeout' : 'error',
+        status: classified.status === 'REQUEST_TIMEOUT' ? 'timeout' : 'error',
         latencyMs: Date.now() - startMs,
-        errorCode: msg.slice(0, 80),
+        errorCode: classified.errorCode,
       });
       return {
         usedGemini: false,
         understanding: null,
-        error: msg,
+        error: `${classified.errorCode}: ${classified.message}`,
       };
     }
   }
@@ -522,14 +841,19 @@ export class GeminiService {
     executeTool: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
     onTextChunk?: (chunk: string) => void;
     maxTurns?: number;
-  }): Promise<{ usedGemini: boolean; answer: string; toolCallsExecuted: string[] }> {
+  }): Promise<{ usedGemini: boolean; answer: string; toolCallsExecuted: string[]; error?: string }> {
     const startMs = Date.now();
     if (!this.client) {
-      return { usedGemini: false, answer: '', toolCallsExecuted: [] };
+      return {
+        usedGemini: false,
+        answer: '',
+        toolCallsExecuted: [],
+        error: 'API_KEY_MISSING: GEMINI_API_KEY is not configured.',
+      };
     }
 
     const toolCallsExecuted: string[] = [];
-    const contents: Array<{ role: string; parts: Part[] }> = [
+    const contents: Content[] = [
       { role: 'user', parts: [{ text: input.prompt }] },
     ];
 
@@ -567,7 +891,13 @@ export class GeminiService {
         const responseParts: Part[] = [];
         for (const call of calls) {
           const fnName = call.name ?? 'unknown';
-          modelParts.push({ functionCall: { name: fnName, args: call.args ?? {} } });
+          modelParts.push({
+            functionCall: {
+              ...(call.id ? { id: call.id } : {}),
+              name: fnName,
+              args: call.args ?? {},
+            },
+          });
           toolCallsExecuted.push(fnName);
           const resultObj = await input.executeTool(
             fnName,
@@ -575,12 +905,15 @@ export class GeminiService {
           );
           responseParts.push({
             functionResponse: {
+              ...(call.id ? { id: call.id } : {}),
               name: fnName,
               response: resultObj,
             },
           });
         }
-        contents.push({ role: 'model', parts: modelParts });
+        // Preserve Gemini 3.x `thoughtSignature` and part metadata on `candidates[0].content`
+        const candidateContent = res.candidates?.[0]?.content;
+        contents.push(candidateContent ?? { role: 'model', parts: modelParts });
         contents.push({ role: 'user', parts: responseParts });
       }
 
@@ -606,14 +939,20 @@ export class GeminiService {
       });
       return { usedGemini: true, answer: collected.trim(), toolCallsExecuted };
     } catch (err) {
+      const classified = classifyGeminiError(err);
       await this.logExecution({
         traceId: input.traceId,
         operation: 'function_calling_synthesis',
-        status: 'error',
+        status: classified.status === 'REQUEST_TIMEOUT' ? 'timeout' : 'error',
         latencyMs: Date.now() - startMs,
-        errorCode: err instanceof Error ? err.message.slice(0, 80) : 'FC_ERROR',
+        errorCode: classified.errorCode,
       });
-      return { usedGemini: false, answer: '', toolCallsExecuted };
+      return {
+        usedGemini: false,
+        answer: '',
+        toolCallsExecuted,
+        error: `${classified.errorCode}: ${classified.message}`,
+      };
     }
   }
 }

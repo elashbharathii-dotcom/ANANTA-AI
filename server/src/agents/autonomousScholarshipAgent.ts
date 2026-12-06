@@ -2,22 +2,26 @@ import crypto from 'node:crypto';
 import type { EligibilityPredicate, OpportunityDTO, OpportunitySource } from '../domain/contracts.js';
 import type { AiModelProvider } from '../core/aiProvider.js';
 import type { SqlDatabase } from '../db/database.js';
-import { OfficialSourceAdapterRegistry } from '../ingestion/sourceAdapters.js';
+import {
+  getPortalIntegrationCapability,
+  OfficialSourceAdapterRegistry,
+} from '../ingestion/sourceAdapters.js';
 import { NotificationAndChatRepository } from '../repositories/notificationAndChatRepository.js';
+import {
+  toCanonicalApplicationStatus,
+  type PortalStatus,
+} from '../repositories/applicationRepository.js';
 import { OpportunityRepository, computeDedupeFingerprint } from '../repositories/opportunityRepository.js';
 import {
   evaluateOpportunityEligibility,
   normalizeEducationLevel,
   normalizeRegionCode,
+  type Stage5EligibilityStatus,
 } from '../engine/eligibilityEngine.js';
 import { EducationStatisticsIntelligenceAgent } from './educationStatisticsAgent.js';
 import { OpportunityDiscoveryAgent } from './opportunityDiscoveryAgent.js';
 
-export type FourStateEligibilityStatus =
-  | 'eligible'
-  | 'possibly_eligible'
-  | 'more_information_required'
-  | 'not_eligible';
+export type FourStateEligibilityStatus = Stage5EligibilityStatus;
 
 export interface GuidedProfileQuestion {
   key: string;
@@ -74,7 +78,7 @@ export interface PortfolioEligibilitySummary {
 
 export interface EvaluatedScholarshipMatch {
   opportunity: OpportunityDTO;
-  eligibilityStatus: FourStateEligibilityStatus;
+  eligibilityStatus: Stage5EligibilityStatus;
   eligibilityLabel: string;
   eligibilityReasons: string[];
   missingProfileFields: string[];
@@ -1240,6 +1244,8 @@ export class AutonomousScholarshipAgent {
     aiConsentGranted: boolean;
     storedProfile: Record<string, unknown>;
     availableDocTypes: string[];
+    activeOpportunityId?: string;
+    syncSubjectId?: string | null;
     aiProvider: AiModelProvider;
     allowAiProvider: boolean;
     timeoutMs: number;
@@ -1260,7 +1266,6 @@ export class AutonomousScholarshipAgent {
     };
 
     const msgLower = input.message.toLowerCase();
-    const availableDocs = new Set(input.availableDocTypes);
     const sections: string[] = [];
     const citations: string[] = [];
 
@@ -1268,8 +1273,81 @@ export class AutonomousScholarshipAgent {
       /\b(beneficiar|amount released|crore|disburs|rajya sabha|2021-22|2022-23|2023-24|statistic|historical|data\.gov\.in)\b/i.test(
         msgLower,
       );
-    const wantsNspWorkflow =
-      /\b(nsp|otr|apaar|aadhaar|login|apply|step|faq|checklist|procedure|how to)\b/i.test(msgLower);
+    const wantsEligibilityCheck =
+      /\b(check|whether|can i apply|am i eligible|qualif|eligible for|eligibility)\b/i.test(msgLower);
+    const wantsMissingDocs =
+      /\b(missing|which doc|documents?|certificate|checklist)\b/i.test(msgLower);
+    const wantsPrepHelp =
+      /\b(help me prepare|prepare my application|personal statement|scholarship essay|statement of purpose|financial need|career goals?|achievement summary|draft|form answer|fill)\b/i.test(
+        msgLower,
+      );
+    const wantsNoFee =
+      /\b(without\s+(any\s+)?(application\s+)?fees?|no\s+(application\s+)?fees?|free\s+(to\s+)?apply|zero\s+fee)\b/i.test(
+        msgLower,
+      );
+    const wantsSavedStatus =
+      /\b(saved\s+application|continue\s+(my\s+)?(saved\s+)?application|application\s+status|my\s+applications?|track(er)?\s+status)\b/i.test(
+        msgLower,
+      );
+    const wantsProcessGuide =
+      /\b(guide me|official application process|application process|how to apply|step|procedure|nsp|otr|apaar|e-?district)\b/i.test(
+        msgLower,
+      );
+
+    if (wantsSavedStatus) {
+      if (input.syncSubjectId && /^[0-9a-f-]{36}$/i.test(input.syncSubjectId)) {
+        const savedApps = await this.db.query<{
+          application_id: string;
+          opportunity_id: string;
+          portal_status: PortalStatus;
+          stage: string;
+          confirmed_by_provider: boolean | null;
+          receipt_reference: string | null;
+          portal_name: string | null;
+          official_deadline_at: string | Date | null;
+          title: string | null;
+          application_url: string | null;
+        }>(
+          `SELECT ua.application_id, ua.opportunity_id, ua.portal_status, ua.stage,
+                  ua.confirmed_by_provider, ua.receipt_reference, ua.portal_name,
+                  ua.official_deadline_at, o.title, o.application_url
+           FROM user_applications ua
+           LEFT JOIN opportunities o ON o.id = ua.opportunity_id
+           WHERE ua.sync_subject_id = $1::uuid
+           ORDER BY ua.client_updated_at DESC
+           LIMIT 8`,
+          [input.syncSubjectId],
+        );
+        if (savedApps.rows.length > 0) {
+          const lines = savedApps.rows.map((row, idx) => {
+            const canonical = toCanonicalApplicationStatus(
+              row.portal_status,
+              Boolean(row.confirmed_by_provider),
+            );
+            const url = row.application_url ?? 'https://scholarships.gov.in';
+            citations.push(url);
+            return `${idx + 1}. **${row.title ?? row.opportunity_id}** — Status: **${canonical}** (\`${row.portal_status}\`, stage: \`${row.stage}\`)${row.receipt_reference ? ` • Receipt: \`${row.receipt_reference}\`` : ''} • Portal: ${url}`;
+          });
+          sections.push(
+            input.language === 'ta'
+              ? `**உங்கள் சேமிக்கப்பட்ட விண்ணப்ப நிலை:**\n${lines.join('\n')}`
+              : `**Your Saved & Tracked Applications:**\n${lines.join('\n')}\n_Open "Prepare Application" on any match to continue editing drafts or record an official portal receipt._`,
+          );
+        } else {
+          sections.push(
+            input.language === 'ta'
+              ? '**உங்கள் சேமிக்கப்பட்ட விண்ணப்ப நிலை:** இன்னும் சேமிக்கப்பட்ட விண்ணப்பங்கள் இல்லை. முதலில் ஒரு உதவித்தொகையைத் தேர்ந்தெடுத்து "Save Application in Progress" என்பதைக் கிளிக் செய்யவும்.'
+              : '**Your Saved & Tracked Applications:** No persisted applications found for your account yet. Select any match below and click **Prepare Application** -> **Save Application in Progress** to begin.',
+          );
+        }
+      } else {
+        sections.push(
+          input.language === 'ta'
+            ? '**உங்கள் சேமிக்கப்பட்ட விண்ணப்ப நிலை:** உங்கள் விண்ணப்ப நிலையைப் பார்க்க உள்நுழையவும்.'
+            : '**Your Saved & Tracked Applications:** Sign in with your student session so ANANTA AI can load your persisted application drafts and submission receipts.',
+        );
+      }
+    }
 
     if (wantsStats) {
       const statsRes = await this.eduStatsAgent.answerQuestion(input.message);
@@ -1283,16 +1361,14 @@ export class AutonomousScholarshipAgent {
       }
     }
 
-    if (wantsNspWorkflow) {
-      sections.push(
-        input.language === 'ta'
-          ? `**NSP விண்ணப்ப வழிகாட்டி (scholarships.gov.in):**\n• உள்நுழைவு முறைகள்: Aadhaar, APAAR அல்லது OTR (One Time Registration).\n• ANANTA AI ஒருபோதும் OTP அல்லது கடவுச்சொல்லைக் கேட்காது.\n• நிலைகள்: Login -> Basic & Academic Details -> Apply Fresh -> Select Scheme -> Generate Application ID -> My Applications -> Upload Documents -> Final Submit.`
-          : `**Official NSP Guided Workflow (scholarships.gov.in):**\n• Supported login methods: Aadhaar, APAAR, or NSP OTR (One Time Registration).\n• Security notice: ANANTA AI never collects OTPs, passwords, or Aadhaar PINs.\n• Official steps: Login -> Basic & Academic Details -> Apply Fresh -> Select Scheme -> Generate Application ID -> My Applications -> Upload Documents -> Final Submit on scholarships.gov.in.`,
-      );
-      citations.push('https://scholarships.gov.in');
+    // Resolve explicitly referenced or named scholarship if activeOpportunityId or title hint is present
+    let focusedOpp: OpportunityDTO | null = null;
+    if (input.activeOpportunityId && /^[0-9a-f-]{36}$/i.test(input.activeOpportunityId)) {
+      const detail = await this.oppRepo.getOpportunityDetail(input.activeOpportunityId);
+      focusedOpp = detail?.opportunity ?? null;
     }
 
-    // Search verified catalog across NSP, AICTE, UGC, State & Private portals
+    // Fetch verified catalog cleanly so profile-based NL discovery, eligibility, docs & steps use actual DB records
     const discoveryOutcome = await this.discoveryAgent.discover(
       {
         scrubbedQuery: input.message,
@@ -1300,7 +1376,7 @@ export class AutonomousScholarshipAgent {
         deadlineFilter: 'all',
         includePendingVerification: true,
         includeExpired: false,
-        limit: 12,
+        limit: 16,
         aiConsentGranted: input.aiConsentGranted,
       },
       {
@@ -1310,9 +1386,8 @@ export class AutonomousScholarshipAgent {
       },
     );
 
-    let candidateResults = discoveryOutcome.result.results;
-    if (candidateResults.length < 4) {
-      // Autonomous fallback: fetch complete verified catalog so personalised recommendations still cover all schemes
+    const candidateResults = [...discoveryOutcome.result.results];
+    if (candidateResults.length < 40) {
       const fullCatalog = await this.discoveryAgent.discover(
         {
           scrubbedQuery: '',
@@ -1336,10 +1411,29 @@ export class AutonomousScholarshipAgent {
       }
     }
 
-    const statusWeight: Record<FourStateEligibilityStatus, number> = {
-      eligible: 100,
-      possibly_eligible: 70,
-      more_information_required: 45,
+    if (!focusedOpp) {
+      const msgTokens = msgLower
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 4 && !new Set(['scholarship', 'check', 'apply', 'whether', 'prepare', 'application', 'document', 'missing', 'guide', 'process', 'official']).has(t));
+      if (msgTokens.length > 0) {
+        let bestTitleScore = 0;
+        for (const item of candidateResults) {
+          const titleLower = item.opportunity.title.toLowerCase();
+          const score = msgTokens.filter((tok) => titleLower.includes(tok)).length;
+          if (score >= 2 && score > bestTitleScore) {
+            bestTitleScore = score;
+            focusedOpp = item.opportunity;
+          }
+        }
+      }
+    }
+
+    const statusWeight: Record<Stage5EligibilityStatus, number> = {
+      eligible: 110,
+      possibly_eligible: 75,
+      more_information_required: 55,
+      eligibility_cannot_be_verified: 15,
       not_eligible: -50,
     };
 
@@ -1347,23 +1441,42 @@ export class AutonomousScholarshipAgent {
     const evaluatedMatches: EvaluatedScholarshipMatch[] = candidateResults
       .map((item) => {
         const opp = item.opportunity;
-        const ev = evaluateFourStateEligibility(opp.eligibilityRule, mergedProfile, opp.regionCode);
+        const ev = evaluateOpportunityEligibility(opp, mergedProfile, input.availableDocTypes);
         for (const f of ev.missingFields) missingPromptFields.add(f);
 
-        const missingDocs = opp.requiredDocuments
-          .filter((d) => d.mandatory && !availableDocs.has(d.docType))
-          .map((d) => d.label);
+        const missingDocs = ev.missingDocuments.map((d) => d.label);
 
         let recScore = statusWeight[ev.status] + (item.matchScore ?? 0) * 10;
-        if (opp.regionCode === mergedProfile.regionCode) recScore += 15;
+        if (opp.regionCode === mergedProfile.regionCode) recScore += 22;
+        if (
+          typeof mergedProfile.courseType === 'string' &&
+          (opp.courseTypes ?? []).includes(mergedProfile.courseType)
+        ) {
+          recScore += 18;
+        }
+        if (wantsNoFee) {
+          const text = `${opp.summary ?? ''} ${opp.benefitSummary ?? ''} ${(opp.steps ?? []).join(' ')}`.toLowerCase();
+          const mentionsPaidFee =
+            /\bapplication\s+fee\b/.test(text) && !/\b(no|zero|nil|free)\s+(application\s+)?fee\b/.test(text);
+          if (opp.sector === 'government' && !mentionsPaidFee) recScore += 25;
+          if (mentionsPaidFee) recScore -= 120;
+        }
         if (missingDocs.length === 0) recScore += 10;
+
+        const reasons = [
+          ...ev.satisfiedConditions.slice(0, 3),
+          ...(ev.status === 'not_eligible'
+            ? ev.unmetConditions.slice(0, 2)
+            : ev.unverifiedConditions.slice(0, 2)),
+        ];
+        if (reasons.length === 0) reasons.push(ev.whyQualifies);
 
         citations.push(opp.applicationUrl ?? opp.sourceUrl);
         return {
           opportunity: opp,
           eligibilityStatus: ev.status,
           eligibilityLabel: ev.label,
-          eligibilityReasons: ev.reasons,
+          eligibilityReasons: reasons,
           missingProfileFields: ev.missingFields,
           missingDocumentTypes: missingDocs,
           recommendationScore: Number(recScore.toFixed(2)),
@@ -1371,11 +1484,108 @@ export class AutonomousScholarshipAgent {
       })
       .sort((a, b) => b.recommendationScore - a.recommendationScore);
 
+    const primaryOpp = focusedOpp ?? evaluatedMatches[0]?.opportunity ?? null;
+
+    if (wantsEligibilityCheck && focusedOpp) {
+      const ev = evaluateOpportunityEligibility(focusedOpp, mergedProfile, input.availableDocTypes);
+      const portalUrl = ev.officialSource.applicationUrl;
+      citations.unshift(ev.officialSource.sourceUrl, portalUrl);
+      sections.push(
+        [
+          `**Eligibility Assessment — ${focusedOpp.title}**`,
+          `• Deterministic Verdict: **${ev.label}** (${ev.whyQualifies})`,
+          ev.satisfiedConditions.length > 0
+            ? `• Conditions Satisfied: ${ev.satisfiedConditions.join('; ')}`
+            : null,
+          ev.unmetConditions.length > 0
+            ? `• Blocking Reasons: ${ev.unmetConditions.join('; ')}`
+            : null,
+          ev.unverifiedConditions.length > 0
+            ? `• Unverified / Missing Details: ${ev.unverifiedConditions.join('; ')}`
+            : null,
+          `• Missing Documents: ${ev.missingDocumentLabels.length > 0 ? ev.missingDocumentLabels.join(', ') : 'None (completeness check only; portal verifies originals)'}`,
+          `• Official Rules & Portal: ${ev.officialSource.sourceUrl}`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      );
+    }
+
+    if (wantsMissingDocs) {
+      const targetList = focusedOpp
+        ? [focusedOpp]
+        : evaluatedMatches.filter((m) => m.eligibilityStatus !== 'not_eligible').slice(0, 3).map((m) => m.opportunity);
+      const docLines = targetList.map((opp) => {
+        const ev = evaluateOpportunityEligibility(opp, mergedProfile, input.availableDocTypes);
+        const readyCount = opp.requiredDocuments.filter(
+          (d) => !ev.missingDocuments.some((m) => m.docType === d.docType),
+        ).length;
+        return `• **${opp.title}** (${readyCount}/${opp.requiredDocuments.length} ready): ${
+          ev.missingDocumentLabels.length > 0
+            ? `Missing — ${ev.missingDocumentLabels.join(', ')}`
+            : 'All listed mandatory documents present locally'
+        }`;
+      });
+      sections.push(
+        `**Document Completeness Check** _(checks uploaded document types locally; official government verification happens on the official portal)_:\n${
+          docLines.join('\n') || '• No target scholarship selected yet.'
+        }`,
+      );
+    }
+
+    if (wantsPrepHelp && primaryOpp) {
+      const ev = evaluateOpportunityEligibility(primaryOpp, mergedProfile, input.availableDocTypes);
+      const portalCap = getPortalIntegrationCapability(
+        primaryOpp.provenance?.connectorId,
+        primaryOpp.applicationUrl ?? primaryOpp.sourceUrl,
+      );
+      citations.unshift(primaryOpp.applicationUrl ?? primaryOpp.sourceUrl);
+      sections.push(
+        [
+          `**Application Preparation Brief — ${primaryOpp.title}**`,
+          `• Official Portal: ${portalCap.officialUrl} (${portalCap.authorizedApiAvailable ? 'Official API' : 'Guided Official Portal — Manual Student Submission'})`,
+          `• Eligibility Check: **${ev.label}**`,
+          `• Pre-fillable Profile Values: State=${String(mergedProfile.regionCode ?? 'Not set')}, Level=${String(mergedProfile.educationLevel ?? 'Not set')}, Course=${String(mergedProfile.courseType ?? 'Not set')}`,
+          ev.missingDocumentLabels.length > 0
+            ? `• Documents Needed Before Applying: ${ev.missingDocumentLabels.join(', ')}`
+            : '• All mandatory document slots have matching files in your Vault.',
+          `• Required Steps:\n  ${primaryOpp.steps.map((s, i) => `${i + 1}. ${s}`).join('\n  ')}`,
+          `• Transparency Note: ANANTA AI helps draft answers and verify completeness, but never submits without your confirmation or bypasses ${portalCap.portalName} login/OTP/CAPTCHA.`,
+        ].join('\n'),
+      );
+    }
+
+    if (wantsProcessGuide) {
+      const targetOpp = primaryOpp;
+      const portalCap = getPortalIntegrationCapability(
+        targetOpp?.provenance?.connectorId,
+        targetOpp?.applicationUrl ?? targetOpp?.sourceUrl ?? 'https://scholarships.gov.in',
+      );
+      citations.push(portalCap.officialUrl);
+      const customSteps =
+        targetOpp && targetOpp.steps.length > 0
+          ? targetOpp.steps.map((s, i) => `${i + 1}. ${s}`).join('\n')
+          : '1. Complete portal registration -> 2. Select scheme -> 3. Enter academic & income details -> 4. Upload documents -> 5. Submit and record Application ID.';
+      sections.push(
+        input.language === 'ta'
+          ? `**அதிகாரப்பூர்வ விண்ணப்ப வழிகாட்டி (${portalCap.portalName} — ${portalCap.officialUrl}):**\n• உள்நுழைவு முறைகள்: ${portalCap.loginMethods.join(', ')}.\n• பாதுகாப்பு: ANANTA AI ஒருபோதும் OTP அல்லது கடவுச்சொல்லைக் கேட்காது.\n• படிகள்:\n${customSteps}`
+          : `**Official Application Process Guide (${portalCap.portalName} — ${portalCap.officialUrl}):**\n• Login methods: ${portalCap.loginMethods.join(', ')}.\n• Integration Capability: ${portalCap.honestDisclosure}\n• Security guarantee: ANANTA AI never collects OTPs, passwords, or Aadhaar PINs.\n• Verified Portal Steps:\n${customSteps}`,
+      );
+    }
+
     const topVisible = evaluatedMatches.slice(0, 6);
-    if (topVisible.length > 0) {
+    if (wantsNoFee && topVisible.length > 0) {
+      sections.push(
+        input.language === 'ta'
+          ? '**விண்ணப்பக் கட்டணமில்லா முன்னுரிமை:** அதிகாரப்பூர்வ அரசு மற்றும் CSR போர்ட்டல்களில் நேரடி விண்ணப்பக் கட்டணம் இல்லாத திட்டங்களுக்கு முன்னுரிமை அளிக்கப்பட்டுள்ளது.'
+          : '**Zero-Application-Fee Prioritization:** Ranked official government and verified zero-fee portals first (verify final portal notices directly before applying).',
+      );
+    }
+    if (topVisible.length > 0 && !wantsEligibilityCheck) {
       const summaryLines = topVisible.map((m, idx) => {
         const reasonPreview = m.eligibilityReasons[0] ?? 'Check official criteria';
-        return `${idx + 1}. **${m.opportunity.title}** (${m.opportunity.provider}) — ${m.opportunity.benefitAmountText ?? m.opportunity.benefitSummary}\n   Status: **${m.eligibilityLabel}** — ${reasonPreview}`;
+        const url = m.opportunity.applicationUrl ?? m.opportunity.sourceUrl;
+        return `${idx + 1}. **${m.opportunity.title}** (${m.opportunity.provider}) — ${m.opportunity.benefitAmountText ?? m.opportunity.benefitSummary}\n   Status: **${m.eligibilityLabel}** — ${reasonPreview}\n   Official Portal: ${url}`;
       });
       sections.push(
         input.language === 'ta'

@@ -332,6 +332,7 @@ export class AnantaCoreOrchestrator {
     persistHistory: boolean;
     aiConsentGranted: boolean;
     sessionId?: string;
+    activeOpportunityId?: string;
     syncSubjectId?: string;
     authToken?: string | null;
   }): Promise<AssistantChatReply> {
@@ -354,6 +355,7 @@ export class AnantaCoreOrchestrator {
       persistHistory: params.persistHistory,
       aiConsentGranted: params.aiConsentGranted,
       sessionId: params.sessionId,
+      activeOpportunityId: params.activeOpportunityId,
       syncSubjectId: params.syncSubjectId,
       token: params.authToken,
       scrubbedProfileSummary: {

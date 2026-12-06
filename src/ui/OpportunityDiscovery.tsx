@@ -54,6 +54,7 @@ import {
   stopSpeaking,
 } from './VoiceAndSpeech';
 import { Button } from './primitives/Button';
+import { OfficialOrganizationVisual } from './primitives/OfficialOrganizationVisual';
 import { StatusBadge } from './primitives/StatusBadge';
 
 const CATEGORY_DESCRIPTIONS: Record<string, string> = {
@@ -70,26 +71,6 @@ const CATEGORY_DESCRIPTIONS: Record<string, string> = {
   training_programme: 'Certified training cohorts',
   other_verified: 'Additional verified notices',
 };
-
-function pickOpportunityImage(category: OpportunityCategory): string {
-  switch (category) {
-    case 'agricultural_scheme':
-    case 'subsidy':
-      return '/images/exp-agriculture.jpg';
-    case 'business_grant':
-    case 'entrepreneurship':
-    case 'grant':
-    case 'funding':
-      return '/images/exp-entrepreneurship.svg';
-    case 'job':
-    case 'internship':
-    case 'skill_development':
-    case 'training_programme':
-      return '/images/exp-career.svg';
-    default:
-      return '/images/exp-education.jpg';
-  }
-}
 
 interface OpportunityDiscoveryProps {
   assessments: OpportunityAssessment[];
@@ -1056,34 +1037,53 @@ export function OpportunityDiscovery({
                 key={opportunity.id}
                 className="glass-strip group flex flex-col overflow-hidden rounded-2xl transition-shadow hover:shadow-[var(--shadow-drawer)]"
               >
-                {/* Full-Contrast Card Photo Header (Zero Faded/Washed Overlay) + Verification & Bookmark Controls */}
-                <div className="relative h-44 overflow-hidden border-b border-[var(--color-border)] bg-[var(--color-surface-subtle)]">
-                  <img
-                    src={pickOpportunityImage(opportunity.category)}
-                    alt={displayTitle}
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                  />
+                {/* Official Organization Crest / Verified Scheme Visual + Verification & Bookmark Controls */}
+                <div className="relative overflow-hidden border-b border-[var(--color-border)] bg-[var(--color-surface-subtle)]">
+                  <OfficialOrganizationVisual opportunity={opportunity} heightClass="h-44" />
 
                   <div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
-                    <StatusBadge
-                      tone={
-                        opportunity.verificationStatus === 'officially_verified'
-                          ? 'success'
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge
+                        tone={
+                          opportunity.verificationStatus === 'officially_verified'
+                            ? 'success'
+                            : opportunity.verificationStatus === 'awaiting_verification'
+                              ? 'warning'
+                              : opportunity.verificationStatus === 'expired'
+                                ? 'danger'
+                                : 'neutral'
+                        }
+                      >
+                        {opportunity.verificationStatus === 'officially_verified'
+                          ? dict.officiallyVerifiedLabel
                           : opportunity.verificationStatus === 'awaiting_verification'
-                            ? 'warning'
+                            ? 'Verification pending'
                             : opportunity.verificationStatus === 'expired'
-                              ? 'danger'
-                              : 'neutral'
-                      }
-                    >
-                      {opportunity.verificationStatus === 'officially_verified'
-                        ? dict.officiallyVerifiedLabel
-                        : opportunity.verificationStatus === 'awaiting_verification'
-                          ? 'Pending Verification'
-                          : opportunity.verificationStatus === 'expired'
-                            ? 'Expired Cycle'
-                            : dict.sampleFixtureLabel}
-                    </StatusBadge>
+                              ? 'Expired Cycle'
+                              : dict.sampleFixtureLabel}
+                      </StatusBadge>
+                      {opportunity.dataFreshnessStatus && (
+                        <StatusBadge
+                          tone={
+                            opportunity.dataFreshnessStatus === 'live'
+                              ? 'success'
+                              : opportunity.dataFreshnessStatus === 'cached'
+                                ? 'accent'
+                                : opportunity.dataFreshnessStatus === 'expired'
+                                  ? 'danger'
+                                  : 'warning'
+                          }
+                        >
+                          {opportunity.dataFreshnessStatus === 'live'
+                            ? 'Live Check'
+                            : opportunity.dataFreshnessStatus === 'cached'
+                              ? 'Cached Catalog'
+                              : opportunity.dataFreshnessStatus === 'expired'
+                                ? 'Expired'
+                                : 'Unverified'}
+                        </StatusBadge>
+                      )}
+                    </div>
 
                     <button
                       type="button"

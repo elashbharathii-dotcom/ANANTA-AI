@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -215,9 +216,12 @@ class PgPoolDatabase implements SqlDatabase {
 class PGliteDatabase implements SqlDatabase {
   readonly driver = 'pglite' as const;
   private readonly db: PGlite;
+  private readonly onCloseLockRelease?: () => Promise<void>;
+  private closed = false;
 
-  constructor(db: PGlite) {
+  constructor(db: PGlite, onCloseLockRelease?: () => Promise<void>) {
     this.db = db;
+    this.onCloseLockRelease = onCloseLockRelease;
   }
 
   async query<T extends QueryResultRow = QueryResultRow>(
@@ -260,8 +264,182 @@ class PGliteDatabase implements SqlDatabase {
   }
 
   async close(): Promise<void> {
-    await this.db.close();
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      await this.db.close();
+    } finally {
+      await this.onCloseLockRelease?.();
+    }
   }
+}
+
+export interface PgliteLockRecord {
+  pid: number;
+  instanceToken: string;
+  active: boolean;
+  dataDir: string;
+  nodeVersion: string;
+  startedAtIso: string;
+  releasedAtIso?: string;
+}
+
+const activeDiskDataDirs = new Map<string, string>();
+
+export function getPgliteProcessLockPath(dataDir: string): string {
+  const resolved = path.resolve(dataDir);
+  return `${resolved}.ananta.lock`;
+}
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    // EPERM means the process exists even if signals are restricted
+    return code === 'EPERM';
+  }
+}
+
+export async function inspectPgliteDirectoryIntegrity(resolvedDir: string): Promise<{
+  isExistingCluster: boolean;
+  hasPostmasterPid: boolean;
+  postmasterPidRaw: string | null;
+}> {
+  if (!fsSync.existsSync(resolvedDir)) {
+    return { isExistingCluster: false, hasPostmasterPid: false, postmasterPidRaw: null };
+  }
+  const entries = await fs.readdir(resolvedDir);
+  if (entries.length === 0) {
+    return { isExistingCluster: false, hasPostmasterPid: false, postmasterPidRaw: null };
+  }
+
+  const hasPgVersion = entries.includes('PG_VERSION');
+  const hasBase = entries.includes('base');
+  const hasGlobal = entries.includes('global');
+  const hasPgControl = fsSync.existsSync(path.join(resolvedDir, 'global', 'pg_control'));
+  const hasPgWal = entries.includes('pg_wal');
+
+  if (!hasPgVersion || !hasBase || !hasGlobal || !hasPgControl || !hasPgWal) {
+    throw new Error(
+      `PGLITE_DIR_CORRUPT: Existing directory "${resolvedDir}" has incomplete PostgreSQL cluster files ` +
+        `(PG_VERSION=${hasPgVersion}, base=${hasBase}, global=${hasGlobal}, pg_control=${hasPgControl}, pg_wal=${hasPgWal}). ` +
+        `Existing files were preserved untouched. Run "npm --prefix server run db:recover" to archive and restore safely.`,
+    );
+  }
+
+  const pidPath = path.join(resolvedDir, 'postmaster.pid');
+  const hasPostmasterPid = fsSync.existsSync(pidPath);
+  let postmasterPidRaw: string | null = null;
+  if (hasPostmasterPid) {
+    postmasterPidRaw = await fs.readFile(pidPath, 'utf8').catch(() => null);
+    console.warn(
+      `[ananta-db] Detected existing postmaster.pid in "${resolvedDir}" (previous unclean shutdown). ` +
+        'Preserving postmaster.pid, WAL, and cluster files intact for Postgres recovery.',
+    );
+  }
+
+  return { isExistingCluster: true, hasPostmasterPid, postmasterPidRaw };
+}
+
+async function acquirePgliteSingleInstanceLock(resolvedDir: string): Promise<() => Promise<void>> {
+  if (activeDiskDataDirs.has(resolvedDir)) {
+    throw new Error(
+      `PGLITE_CONCURRENT_LOCK: Data directory "${resolvedDir}" is already open inside this Node process (pid=${process.pid}).`,
+    );
+  }
+
+  const lockPath = getPgliteProcessLockPath(resolvedDir);
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+  const instanceToken = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const lockPayload: PgliteLockRecord = {
+    pid: process.pid,
+    instanceToken,
+    active: true,
+    dataDir: resolvedDir,
+    nodeVersion: process.version,
+    startedAtIso: new Date().toISOString(),
+  };
+
+  let acquired = false;
+  try {
+    const handle = await fs.open(lockPath, 'wx');
+    try {
+      await handle.writeFile(JSON.stringify(lockPayload, null, 2), 'utf8');
+      acquired = true;
+    } finally {
+      await handle.close();
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'EEXIST') throw err;
+
+    const raw = await fs.readFile(lockPath, 'utf8').catch(() => '');
+    let existing: Partial<PgliteLockRecord> | null = null;
+    try {
+      existing = raw ? (JSON.parse(raw) as Partial<PgliteLockRecord>) : null;
+    } catch {
+      existing = null;
+    }
+
+    if (
+      existing?.active !== false &&
+      typeof existing?.pid === 'number' &&
+      existing.pid !== process.pid &&
+      isProcessAlive(existing.pid)
+    ) {
+      throw new Error(
+        `PGLITE_CONCURRENT_LOCK: PGlite data directory "${resolvedDir}" is already locked by active process pid=${existing.pid} ` +
+          `(started ${existing.startedAtIso ?? 'unknown'}, lock=${lockPath}). ` +
+          'Stop duplicate backend / tsx watch processes before starting ANANTA AI.',
+      );
+    }
+
+    if (existing?.active !== false && typeof existing?.pid === 'number') {
+      console.warn(
+        `[ananta-db] Reclaiming stale process lock at "${lockPath}" left by exited pid=${existing.pid} (leaving DB & WAL files untouched).`,
+      );
+    }
+
+    // Update existing lockfile in-place without unlinking lock/WAL/DB files
+    await fs.writeFile(lockPath, JSON.stringify(lockPayload, null, 2), 'utf8');
+    acquired = true;
+  }
+
+  if (!acquired) {
+    throw new Error(`PGLITE_CONCURRENT_LOCK: Failed to acquire process lock at "${lockPath}".`);
+  }
+
+  activeDiskDataDirs.set(resolvedDir, instanceToken);
+
+  return async () => {
+    if (activeDiskDataDirs.get(resolvedDir) === instanceToken) {
+      activeDiskDataDirs.delete(resolvedDir);
+    }
+    try {
+      const currentRaw = await fs.readFile(lockPath, 'utf8').catch(() => '');
+      const current = currentRaw ? (JSON.parse(currentRaw) as Partial<PgliteLockRecord>) : null;
+      if (current?.instanceToken === instanceToken) {
+        await fs.writeFile(
+          lockPath,
+          JSON.stringify(
+            {
+              ...lockPayload,
+              active: false,
+              releasedAtIso: new Date().toISOString(),
+            } satisfies PgliteLockRecord,
+            null,
+            2,
+          ),
+          'utf8',
+        );
+      }
+    } catch {
+      // Non-fatal lock release guard
+    }
+  };
 }
 
 export async function createDatabase(options?: {
@@ -279,14 +457,43 @@ export async function createDatabase(options?: {
   }
 
   const dataDir = options?.pgliteDataDir ?? 'memory://';
-  if (dataDir !== 'memory://' && !dataDir.startsWith('memory://')) {
-    await fs.mkdir(dataDir, { recursive: true });
+  if (dataDir === 'memory://' || dataDir.startsWith('memory://')) {
+    const pg = await PGlite.create({ extensions: { pg_trgm } });
+    return new PGliteDatabase(pg);
   }
-  const pg = await PGlite.create({
-    dataDir: dataDir === 'memory://' ? undefined : dataDir,
-    extensions: { pg_trgm },
-  });
-  return new PGliteDatabase(pg);
+
+  const resolvedDir = path.resolve(dataDir);
+  await fs.mkdir(resolvedDir, { recursive: true });
+
+  const releaseLock = await acquirePgliteSingleInstanceLock(resolvedDir);
+  try {
+    const integrity = await inspectPgliteDirectoryIntegrity(resolvedDir);
+    const pg = await PGlite.create({
+      dataDir: resolvedDir,
+      extensions: { pg_trgm },
+    });
+    if (integrity.isExistingCluster) {
+      console.info(`[ananta-db] PGlite 0.3.16 mounted existing cluster at "${resolvedDir}" (Node ${process.version}, pg_trgm enabled).`);
+    }
+    return new PGliteDatabase(pg, releaseLock);
+  } catch (err) {
+    await releaseLock();
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[ananta-db] PGlite initialization failed (silent memory:// fallback disabled):', {
+      nodeVersion: process.version,
+      dataDir: resolvedDir,
+      postmasterPidPresent: fsSync.existsSync(path.join(resolvedDir, 'postmaster.pid')),
+      error: msg,
+    });
+    if (msg.startsWith('PGLITE_')) {
+      throw err;
+    }
+    throw new Error(
+      `PGLITE_INIT_FAILED: Failed to open PGlite cluster at "${resolvedDir}" (${msg}). ` +
+        `This commonly indicates WAL/checkpoint corruption from duplicate backend processes or interrupted shutdowns. ` +
+        `Existing files were NOT deleted. Run "npm --prefix server run db:recover" to archive and restore safely from verified backup.`,
+    );
+  }
 }
 
 export async function checkDatabaseHealth(db: SqlDatabase): Promise<DatabaseHealthReport> {

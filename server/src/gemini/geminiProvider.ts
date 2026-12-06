@@ -37,6 +37,118 @@ export function detectAndSanitizePromptInjection(rawText: string): {
   };
 }
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.8-live';
+export const GEMINI_LIVE_API_VERSION = 'v1beta';
+
+export type GeminiDiagnosticStatus =
+  | 'API_KEY_MISSING'
+  | 'INVALID_API_KEY'
+  | 'MODEL_NOT_FOUND'
+  | 'MODEL_NOT_SUPPORTED'
+  | 'QUOTA_EXCEEDED'
+  | 'RATE_LIMITED'
+  | 'NETWORK_UNAVAILABLE'
+  | 'REQUEST_TIMEOUT'
+  | 'SERVICE_UNAVAILABLE'
+  | 'CONNECTED';
+
+export function sanitizeGeminiErrorMessage(raw: unknown): string {
+  const text =
+    raw instanceof Error
+      ? raw.message
+      : typeof raw === 'string'
+        ? raw
+        : raw && typeof raw === 'object' && 'message' in raw
+          ? String((raw as { message?: unknown }).message ?? 'Gemini request failed')
+          : 'Gemini request failed';
+  return text
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+    .replace(/\bAQ\.[0-9A-Za-z._-]{12,}/g, '[REDACTED_KEY]')
+    .slice(0, 320);
+}
+
+export function classifyGeminiError(err: unknown): {
+  status: GeminiDiagnosticStatus;
+  errorCode: string;
+  message: string;
+} {
+  const message = sanitizeGeminiErrorMessage(err);
+  const numericStatus =
+    err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+      ? (err as { status: number }).status
+      : undefined;
+  const lower = message.toLowerCase();
+
+  if (message === 'GEMINI_TIMEOUT' || lower.includes('timed out') || lower.includes('aborterror')) {
+    return { status: 'REQUEST_TIMEOUT', errorCode: 'REQUEST_TIMEOUT', message };
+  }
+  if (lower.includes('api_key_missing') || lower.includes('not configured')) {
+    return { status: 'API_KEY_MISSING', errorCode: 'API_KEY_MISSING', message };
+  }
+  if (
+    numericStatus === 401 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key') ||
+    lower.includes('unauthenticated') ||
+    (numericStatus === 403 && !lower.includes('quota'))
+  ) {
+    return { status: 'INVALID_API_KEY', errorCode: 'INVALID_API_KEY', message };
+  }
+  if (
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('exceeded your current quota') ||
+    lower.includes('billing')
+  ) {
+    return { status: 'QUOTA_EXCEEDED', errorCode: 'QUOTA_EXCEEDED', message };
+  }
+  if (numericStatus === 429 || lower.includes('too_many_requests') || lower.includes('rate limit')) {
+    return { status: 'RATE_LIMITED', errorCode: 'RATE_LIMITED', message };
+  }
+  if (
+    numericStatus === 404 ||
+    lower.includes('not_found') ||
+    lower.includes('is not found') ||
+    lower.includes('no longer available')
+  ) {
+    return { status: 'MODEL_NOT_FOUND', errorCode: 'MODEL_NOT_FOUND', message };
+  }
+  if (
+    lower.includes('not supported for generatecontent') ||
+    lower.includes('bidigeneratecontent') ||
+    lower.includes('unsupported') ||
+    (numericStatus === 400 && lower.includes('model'))
+  ) {
+    return { status: 'MODEL_NOT_SUPPORTED', errorCode: 'MODEL_NOT_SUPPORTED', message };
+  }
+  if (
+    lower.includes('fetch failed') ||
+    lower.includes('enotfound') ||
+    lower.includes('econnrefused') ||
+    lower.includes('econnreset') ||
+    lower.includes('etimedout') ||
+    lower.includes('eai_again') ||
+    lower.includes('network')
+  ) {
+    return { status: 'NETWORK_UNAVAILABLE', errorCode: 'NETWORK_UNAVAILABLE', message };
+  }
+  if (
+    numericStatus === 500 ||
+    numericStatus === 502 ||
+    numericStatus === 503 ||
+    numericStatus === 504 ||
+    lower.includes('unavailable') ||
+    lower.includes('overloaded') ||
+    lower.includes('internal error')
+  ) {
+    return { status: 'SERVICE_UNAVAILABLE', errorCode: 'SERVICE_UNAVAILABLE', message };
+  }
+  return { status: 'SERVICE_UNAVAILABLE', errorCode: 'GEMINI_ERROR', message };
+}
+
 export interface GeminiGenerationResult {
   usedGemini: boolean;
   text: string;
@@ -44,6 +156,7 @@ export interface GeminiGenerationResult {
   promptTokens?: number;
   outputTokens?: number;
   error?: string;
+  errorStatus?: GeminiDiagnosticStatus;
 }
 
 export interface GeminiJsonResult<T> {
@@ -51,12 +164,14 @@ export interface GeminiJsonResult<T> {
   data: T | null;
   model: string;
   error?: string;
+  errorStatus?: GeminiDiagnosticStatus;
 }
 
 /**
  * Centralized Google Gen AI provider wrapping `@google/genai` cleanly with
- * server-only API credentials, configurable model (`GEMINI_MODEL`), optional
- * custom base URL (`GEMINI_API_BASE_URL`), bounded retries, timeouts, and DB logging.
+ * server-only API credentials, configurable model (`GEMINI_MODEL`), dedicated
+ * `v1beta` Live API client (`GEMINI_LIVE_MODEL`), optional custom base URL
+ * (`GEMINI_API_BASE_URL`), bounded retries, timeouts, and sanitized DB logging.
  */
 export class GeminiProvider {
   private readonly apiKey: string;
@@ -65,6 +180,7 @@ export class GeminiProvider {
   readonly baseUrl: string;
   private readonly timeoutMs: number;
   private readonly client: GoogleGenAI | null;
+  private readonly liveClient: GoogleGenAI | null;
 
   constructor(
     private readonly db: SqlDatabase,
@@ -74,22 +190,31 @@ export class GeminiProvider {
     >,
   ) {
     const validation = validateGeminiEnv(env);
-    this.apiKey = validation.configured ? env.GEMINI_API_KEY.trim() : '';
-    this.model = (env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
-    this.liveModel = (env.GEMINI_LIVE_MODEL || 'gemini-live-2.5-flash-native-audio').trim();
+    this.apiKey = validation.missing.includes('GEMINI_API_KEY') ? '' : env.GEMINI_API_KEY.trim();
+    this.model = (env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL;
+    this.liveModel = (env.GEMINI_LIVE_MODEL || DEFAULT_GEMINI_LIVE_MODEL).trim() || DEFAULT_GEMINI_LIVE_MODEL;
     this.baseUrl = (env.GEMINI_API_BASE_URL ?? '').trim();
     this.timeoutMs = env.GEMINI_TIMEOUT_MS ?? 20000;
 
     if (!this.apiKey) {
       this.client = null;
+      this.liveClient = null;
     } else {
-      const clientOptions: { apiKey: string; httpOptions?: { baseUrl: string } } = {
+      const clientOptions: { apiKey: string; httpOptions?: { baseUrl?: string; apiVersion?: string } } = {
         apiKey: this.apiKey,
       };
       if (this.baseUrl) {
         clientOptions.httpOptions = { baseUrl: this.baseUrl };
       }
       this.client = new GoogleGenAI(clientOptions);
+      // `@google/genai` Live API (`bidiGenerateContent`) requires `v1beta` rather than default `v1`
+      this.liveClient = new GoogleGenAI({
+        apiKey: this.apiKey,
+        httpOptions: {
+          apiVersion: GEMINI_LIVE_API_VERSION,
+          ...(this.baseUrl ? { baseUrl: this.baseUrl } : {}),
+        },
+      });
     }
   }
 
@@ -101,16 +226,22 @@ export class GeminiProvider {
     return this.client;
   }
 
+  getLiveSdkClient(): GoogleGenAI | null {
+    return this.liveClient;
+  }
+
   getPublicStatus(): {
     configured: boolean;
     model: string;
     liveModel: string;
+    liveApiVersion: string;
     customBaseUrlConfigured: boolean;
   } {
     return {
       configured: this.isConfigured(),
       model: this.model,
       liveModel: this.liveModel,
+      liveApiVersion: GEMINI_LIVE_API_VERSION,
       customBaseUrlConfigured: Boolean(this.baseUrl),
     };
   }
@@ -353,19 +484,20 @@ export class GeminiProvider {
         outputTokens: res.usageMetadata?.candidatesTokenCount,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gemini text generation failed';
+      const classified = classifyGeminiError(err);
       await this.logExecution({
         traceId: input.traceId,
         operation: input.operation,
-        status: msg === 'GEMINI_TIMEOUT' ? 'timeout' : 'error',
+        status: classified.status === 'REQUEST_TIMEOUT' ? 'timeout' : 'error',
         latencyMs: Date.now() - startMs,
-        errorCode: msg.slice(0, 80),
+        errorCode: classified.errorCode,
       });
       return {
         usedGemini: false,
         text: '',
         model: this.model,
-        error: msg,
+        error: `${classified.errorCode}: ${classified.message}`,
+        errorStatus: classified.status,
       };
     }
   }
@@ -424,19 +556,20 @@ export class GeminiProvider {
         model: this.model,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gemini structured generation failed';
+      const classified = classifyGeminiError(err);
       await this.logExecution({
         traceId: input.traceId,
         operation: input.operation,
-        status: msg === 'GEMINI_TIMEOUT' ? 'timeout' : 'error',
+        status: classified.status === 'REQUEST_TIMEOUT' ? 'timeout' : 'error',
         latencyMs: Date.now() - startMs,
-        errorCode: msg.slice(0, 80),
+        errorCode: classified.errorCode,
       });
       return {
         usedGemini: false,
         data: null,
         model: this.model,
-        error: msg,
+        error: `${classified.errorCode}: ${classified.message}`,
+        errorStatus: classified.status,
       };
     }
   }

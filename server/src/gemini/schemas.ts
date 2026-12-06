@@ -126,6 +126,7 @@ export const ExecuteToolRequestSchema = z.object({
     'getUpcomingDeadlines',
     'createReminder',
     'updateApplicationProgress',
+    'getSavedApplications',
     'searchOfficialGovernmentSchemes',
   ]),
   args: z.record(z.unknown()).default({}),

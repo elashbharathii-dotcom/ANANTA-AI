@@ -1,3 +1,4 @@
+import { Type, type Schema } from '@google/genai';
 import crypto from 'node:crypto';
 import type { SqlDatabase } from '../db/database.js';
 import type { OpportunityDTO } from '../domain/contracts.js';
@@ -185,12 +186,16 @@ export class Stage6GeminiAgentHub {
     systemInstruction: string;
     contextPayload: Record<string, unknown>;
     fallbackText: string;
-  }): Promise<{ text: string; geminiUsed: boolean; model: string }> {
+  }): Promise<{ text: string; geminiUsed: boolean; model: string; fallbackUsed: boolean; fallbackReason: string | null }> {
     if (!input.aiConsentGranted || !this.provider.isConfigured()) {
       return {
         text: input.fallbackText,
         geminiUsed: false,
         model: this.provider.model,
+        fallbackUsed: true,
+        fallbackReason: !input.aiConsentGranted
+          ? 'AI_CONSENT_NOT_GRANTED'
+          : 'API_KEY_MISSING: GEMINI_API_KEY is not configured.',
       };
     }
     const res = await this.provider.generateText({
@@ -205,12 +210,16 @@ export class Stage6GeminiAgentHub {
         text: input.fallbackText,
         geminiUsed: false,
         model: this.provider.model,
+        fallbackUsed: true,
+        fallbackReason: res.error ?? 'GEMINI_EMPTY_RESPONSE',
       };
     }
     return {
       text: res.text,
       geminiUsed: true,
       model: res.model,
+      fallbackUsed: false,
+      fallbackReason: null,
     };
   }
 
@@ -844,23 +853,27 @@ export class Stage6GeminiAgentHub {
       { fieldKey: 'fullName', label: 'Applicant Full Name', profileKey: 'fullName', required: true, sensitive: false },
       { fieldKey: 'stateCode', label: 'Domicile State / UT', profileKey: 'regionCode', required: true, sensitive: false },
       { fieldKey: 'educationLevel', label: 'Current Education Level', profileKey: 'educationLevel', required: true, sensitive: false },
-      { fieldKey: 'courseOrStream', label: 'Course / Stream', profileKey: 'courseName', required: true, sensitive: false },
+      { fieldKey: 'courseOrStream', label: 'Course / Stream', profileKey: 'courseType', required: true, sensitive: false },
+      { fieldKey: 'institutionName', label: 'College / University Name', profileKey: 'institutionName', required: true, sensitive: false },
       { fieldKey: 'academicScorePercent', label: 'Latest Academic Percentage / CGPA', profileKey: 'academicScorePercent', required: true, sensitive: false },
-      { fieldKey: 'annualIncomeInr', label: 'Annual Family Income', profileKey: 'annualHouseholdIncomeUsd', required: true, sensitive: false },
+      { fieldKey: 'annualIncomeInr', label: 'Annual Family Income (INR)', profileKey: 'annualHouseholdIncomeInr', required: true, sensitive: false },
     ];
 
     const missingInfoDetected: string[] = [];
     for (const f of schemaFields) {
       const existingVal = input.existingAnswers?.[f.fieldKey];
       const profileKey = (f as { profileKey?: string }).profileKey ?? f.fieldKey;
+      const resolvedFromTopLevel =
+        ctx.profile[profileKey] ??
+        (profileKey === 'annualHouseholdIncomeInr' ? ctx.profile.annualHouseholdIncomeUsd : undefined) ??
+        (profileKey === 'regionCode' ? ctx.profile.domicileState : undefined) ??
+        (profileKey === 'courseName' ? ctx.profile.courseType : undefined);
       const profileVal =
         existingVal !== undefined
           ? existingVal
-          : profileKey === 'regionCode'
-            ? ctx.profile?.regionCode ?? null
-            : profileKey === 'educationLevel'
-              ? ctx.profile?.educationLevel ?? null
-              : (profileAttrs[profileKey] as string | number | boolean | undefined) ?? null;
+          : resolvedFromTopLevel ??
+            (profileAttrs[profileKey] as string | number | boolean | undefined) ??
+            null;
 
       const missing = profileVal === null || profileVal === undefined || String(profileVal).trim() === '';
       if (missing && (f.required ?? true)) {
@@ -915,26 +928,114 @@ export class Stage6GeminiAgentHub {
         : `I am currently pursuing ${studentCourse} in ${studentState} and am applying for the ${opp.title} offered by ${opp.provider}. This opportunity directly supports my commitment to ${customGoal} while alleviating family educational expenses. All academic and eligibility details submitted alongside my verified documents are accurate to the best of my knowledge.`;
 
     const fallbackDescription = `Application package prepared for ${opp.title} (${opp.provider}). Benefit overview: ${opp.benefitSummary}. Eligibility status verified by rule engine: ${ev.label}.`;
+    const academicScoreText =
+      ctx.profile?.academicScorePercent !== undefined && ctx.profile?.academicScorePercent !== null
+        ? `${String(ctx.profile.academicScorePercent)}% verified academic score`
+        : 'academic percentage/CGPA pending update in profile';
+    const incomeText =
+      ctx.profile?.annualHouseholdIncomeInr !== undefined && ctx.profile?.annualHouseholdIncomeInr !== null
+        ? `annual household income of ₹${Number(ctx.profile.annualHouseholdIncomeInr).toLocaleString('en-IN')}`
+        : 'family annual income pending verification';
 
-    const statementOut = await this.synthesizeGroundedGuidance({
-      traceId,
-      operation: 'stage8_personal_statement_draft',
-      language: input.language,
-      aiConsentGranted: input.aiConsentGranted,
-      systemInstruction:
-        'You are the ANANTA AI Application Preparation Assistant. Draft a concise, truthful 2-paragraph scholarship personal statement (under 140 words) grounded strictly in the provided non-PII academic context and scheme objective. Do NOT fabricate awards, scores, or dates. Remind the student to review and personalize before submission.',
-      contextPayload: {
-        scholarshipTitle: opp.title,
-        provider: opp.provider,
-        benefitSummary: opp.benefitSummary,
-        educationLevel: ctx.profile?.educationLevel ?? null,
-        courseOrFocus: studentCourse,
-        regionCode: studentState,
-        customGoalsNote: customGoal,
-        eligibilityStatus: ev.status,
+    const fallbackScholarshipEssay =
+      `My academic focus in ${studentCourse} (${studentState}) reflects steady effort backed by ${academicScoreText}. Receiving the ${opp.title} from ${opp.provider} will reduce direct tuition and academic material burdens so I can dedicate full attention to coursework, skill mastery, and ${customGoal}.`;
+    const fallbackSop =
+      `Statement of Purpose (Draft): Pursuing ${studentCourse} prepares me to build practical, ethical capabilities aligned with ${customGoal}. ${opp.title} strengthens this trajectory by enabling uninterrupted study while upholding ${opp.provider}'s academic and integrity standards.`;
+    const fallbackEducationalBg =
+      `Education level: ${typeof ctx.profile?.educationLevel === 'string' ? ctx.profile.educationLevel.replace(/_/g, ' ') : 'Not specified in profile'}; Course: ${studentCourse}; Institution: ${typeof ctx.profile?.institutionName === 'string' ? ctx.profile.institutionName : 'Pending entry'}; Academic record: ${academicScoreText}.`;
+    const fallbackFinancialNeed =
+      `Declared financial context (${incomeText}) indicates that support from ${opp.title} (${opp.benefitSummary}) will meaningfully offset tuition, hostel/study materials, and examination expenses.`;
+    const fallbackCareerGoals =
+      `Short- and medium-term goal: complete ${studentCourse} strongly and apply domain knowledge toward ${customGoal}.`;
+    const fallbackAchievementSummary =
+      `Documented readiness: ${checklistItems.filter((c) => c.completed).length}/${checklistItems.length} checklist document(s) currently matched in Private Vault; please add specific academic honors or project outcomes personally before portal submission.`;
+
+    const prepBundleSchema: Schema = {
+      type: Type.OBJECT,
+      properties: {
+        personalStatementDraft: { type: Type.STRING },
+        scholarshipEssayDraft: { type: Type.STRING },
+        statementOfPurposeDraft: { type: Type.STRING },
+        educationalBackgroundSummary: { type: Type.STRING },
+        financialNeedStatement: { type: Type.STRING },
+        careerGoalsStatement: { type: Type.STRING },
+        achievementSummary: { type: Type.STRING },
       },
-      fallbackText: fallbackStatement,
-    });
+      required: ['personalStatementDraft', 'scholarshipEssayDraft', 'statementOfPurposeDraft'],
+    };
+
+    let personalStatementDraft = fallbackStatement;
+    let scholarshipEssayDraft = fallbackScholarshipEssay;
+    let statementOfPurposeDraft = fallbackSop;
+    let educationalBackgroundSummary = fallbackEducationalBg;
+    let financialNeedStatement = fallbackFinancialNeed;
+    let careerGoalsStatement = fallbackCareerGoals;
+    let achievementSummary = fallbackAchievementSummary;
+    let geminiUsed = false;
+    let fallbackReason: string | null = !input.aiConsentGranted
+      ? 'AI_CONSENT_NOT_GRANTED'
+      : !this.provider.isConfigured()
+        ? 'API_KEY_MISSING: GEMINI_API_KEY is not configured.'
+        : null;
+
+    if (input.aiConsentGranted && this.provider.isConfigured()) {
+      const aiBundle = await this.provider.generateStructuredJson({
+        traceId,
+        operation: 'stage8_full_application_narrative_bundle',
+        parts: [
+          {
+            text: JSON.stringify({
+              scholarshipTitle: opp.title,
+              provider: opp.provider,
+              benefitSummary: opp.benefitSummary,
+              educationLevel: ctx.profile?.educationLevel ?? null,
+              institutionName: ctx.profile?.institutionName ?? null,
+              academicScorePercent: ctx.profile?.academicScorePercent ?? null,
+              annualHouseholdIncomeInr: ctx.profile?.annualHouseholdIncomeInr ?? null,
+              courseOrFocus: studentCourse,
+              regionCode: studentState,
+              customGoalsNote: customGoal,
+              eligibilityStatus: ev.status,
+              language: input.language,
+            }),
+          },
+        ],
+        systemInstruction:
+          'You are the ANANTA AI Application Preparation Assistant. Draft truthful, concise application drafts grounded STRICTLY in the provided student profile fields and official scheme summary. Never fabricate grades, awards, institutions, or financial amounts. If a value is null, refer to it honestly as pending verification. Respond in the requested language ("ta" Tamil with English scheme terms, or "en" English).',
+        responseSchema: prepBundleSchema,
+        parse: (raw) => raw as Record<string, unknown>,
+        temperature: 0.2,
+      });
+
+      if (aiBundle.usedGemini && aiBundle.data) {
+        const d = aiBundle.data;
+        if (typeof d.personalStatementDraft === 'string' && d.personalStatementDraft.trim()) {
+          personalStatementDraft = d.personalStatementDraft.trim();
+        }
+        if (typeof d.scholarshipEssayDraft === 'string' && d.scholarshipEssayDraft.trim()) {
+          scholarshipEssayDraft = d.scholarshipEssayDraft.trim();
+        }
+        if (typeof d.statementOfPurposeDraft === 'string' && d.statementOfPurposeDraft.trim()) {
+          statementOfPurposeDraft = d.statementOfPurposeDraft.trim();
+        }
+        if (typeof d.educationalBackgroundSummary === 'string' && d.educationalBackgroundSummary.trim()) {
+          educationalBackgroundSummary = d.educationalBackgroundSummary.trim();
+        }
+        if (typeof d.financialNeedStatement === 'string' && d.financialNeedStatement.trim()) {
+          financialNeedStatement = d.financialNeedStatement.trim();
+        }
+        if (typeof d.careerGoalsStatement === 'string' && d.careerGoalsStatement.trim()) {
+          careerGoalsStatement = d.careerGoalsStatement.trim();
+        }
+        if (typeof d.achievementSummary === 'string' && d.achievementSummary.trim()) {
+          achievementSummary = d.achievementSummary.trim();
+        }
+        geminiUsed = true;
+        fallbackReason = null;
+      } else {
+        fallbackReason = aiBundle.error ?? 'GEMINI_APPLICATION_PREP_FALLBACK';
+      }
+    }
 
     await this.provider.recordAgentAuditLog({
       agentName: 'application_preparation',
@@ -948,7 +1049,7 @@ export class Stage6GeminiAgentHub {
       },
       outcomeSummary: {
         checklistItemsCount: checklistItems.length,
-        geminiUsed: statementOut.geminiUsed,
+        geminiUsed,
       },
       userAuthorized: input.aiConsentGranted,
       status: 'completed',
@@ -964,7 +1065,13 @@ export class Stage6GeminiAgentHub {
       officialPortalUrl: ev.officialSource.applicationUrl,
       eligibilityStatus: ev.status,
       eligibilityLabel: ev.label,
-      personalStatementDraft: statementOut.text,
+      personalStatementDraft,
+      scholarshipEssayDraft,
+      statementOfPurposeDraft,
+      educationalBackgroundSummary,
+      financialNeedStatement,
+      careerGoalsStatement,
+      achievementSummary,
       applicationDescriptionDraft: fallbackDescription,
       prefilledFormFields,
       checklistItems,
@@ -973,8 +1080,10 @@ export class Stage6GeminiAgentHub {
       submitted: false,
       aiDraftNotice:
         'AI-assisted preparation draft — inspect, personalize, and explicitly confirm accuracy before official submission.',
-      geminiUsed: statementOut.geminiUsed,
-      geminiModel: statementOut.model,
+      geminiUsed,
+      geminiModel: this.provider.model,
+      fallbackUsed: !geminiUsed,
+      fallbackReason,
     };
   }
 

@@ -81,6 +81,14 @@ export interface UniversalStatusResponse {
   liveModel: string;
   tools: string[];
   domains: Array<{ domainId: string; title: string; active: boolean; safetyPolicy: string }>;
+  connectivity?: {
+    geminiConfigured: boolean;
+    connected: boolean;
+    status?: string;
+    liveSupported?: boolean;
+    error: string | null;
+    checkedAt: string;
+  } | null;
 }
 
 export async function fileToUniversalPayload(file: File): Promise<UploadedUniversalFilePayload> {
@@ -102,16 +110,16 @@ export async function fileToUniversalPayload(file: File): Promise<UploadedUniver
   };
 }
 
-export async function fetchUniversalStatus(): Promise<UniversalStatusResponse> {
+export async function fetchUniversalStatus(probe = false): Promise<UniversalStatusResponse> {
   try {
-    const res = await fetch('/api/v1/universal/status');
+    const res = await fetch(`/api/v1/universal/status${probe ? '?probe=true' : ''}`);
     if (!res.ok) {
-      return { available: false, geminiConfigured: false, model: '', liveModel: '', tools: [], domains: [] };
+      return { available: false, geminiConfigured: false, model: '', liveModel: '', tools: [], domains: [], connectivity: null };
     }
     const json = (await res.json()) as Omit<UniversalStatusResponse, 'available'>;
     return { available: true, ...json };
   } catch {
-    return { available: false, geminiConfigured: false, model: '', liveModel: '', tools: [], domains: [] };
+    return { available: false, geminiConfigured: false, model: '', liveModel: '', tools: [], domains: [], connectivity: null };
   }
 }
 

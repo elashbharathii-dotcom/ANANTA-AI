@@ -48,7 +48,7 @@ describe('Stage 6 — Unified Gemini Assistant Experience Across Workspaces', ()
         return new Response(
           JSON.stringify({
             configured: true,
-            model: 'gemini-2.5-flash',
+            model: 'gemini-3.5-flash-lite',
             totalRequests: 5,
             successfulRequests: 5,
             errorOrTimeoutRequests: 0,
@@ -68,7 +68,7 @@ describe('Stage 6 — Unified Gemini Assistant Experience Across Workspaces', ()
             blockedByGuardrail: false,
             reply: 'Audit complete: 2 mandatory certificates verified and 1 missing.',
             geminiUsed: true,
-            geminiModel: 'gemini-2.5-flash',
+            geminiModel: 'gemini-3.5-flash-lite',
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
@@ -146,7 +146,7 @@ describe('Stage 6 — Unified Gemini Assistant Experience Across Workspaces', ()
 
     await waitFor(() => {
       expect(screen.getByText('ANANTA Gemini Intelligence')).toBeInTheDocument();
-      expect(screen.getByText(/Model: gemini-2.5-flash/i)).toBeInTheDocument();
+      expect(screen.getByText(/Model: gemini-3\.5-flash-lite/i)).toBeInTheDocument();
     });
 
     // Run Vault quick starter prompt

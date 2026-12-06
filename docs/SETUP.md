@@ -29,6 +29,18 @@ Edit `server/.env`:
 - Leave `DATABASE_URL=` blank for local embedded PGlite (`server/.data/pglite`), **or** set your managed Supabase Postgres URI for remote PostgreSQL.
 - Set `ADMIN_API_TOKEN` & `AUTH_SECRET` (`>= 32` characters each).
 - Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (e.g. `http://localhost:5173`), and `GEMINI_API_KEY`.
+- Configure Gemini models (defaults verified against `@google/genai`):
+  - `GEMINI_MODEL=gemini-3.5-flash-lite` (standard `generateContent`, JSON extraction, and tool calling)
+  - `GEMINI_LIVE_MODEL=gemini-3.8-live` (real-time bidirectional audio over `v1beta` `bidiGenerateContent`)
+  - `GEMINI_TIMEOUT_MS=20000` (optional request timeout; never place `GEMINI_API_KEY` in frontend `VITE_*` variables)
+
+### Gemini Connectivity & Live API Verification
+- Check live Gemini status and model availability without exposing API credentials:
+  ```bash
+  curl -s "http://127.0.0.1:8787/api/v1/gemini/status?probe=true&refresh=true"
+  ```
+- **Error Classifications**: `CONNECTED`, `API_KEY_MISSING`, `INVALID_API_KEY`, `MODEL_NOT_FOUND`, `MODEL_NOT_SUPPORTED`, `QUOTA_EXCEEDED`, `RATE_LIMITED`, `NETWORK_UNAVAILABLE`, `REQUEST_TIMEOUT`, `SERVICE_UNAVAILABLE`.
+- **Live Voice Note**: Browser voice search uses `Web Speech API` (`SpeechRecognition` / `webkitSpeechRecognition`) and `MediaRecorder` audio notes uploaded to the backend Gemini transcription endpoint. Server-side Gemini Live sessions (`GeminiService.connectLiveSession`) connect via `@google/genai` with `httpOptions.apiVersion = 'v1beta'` so `gemini-3.8-live` resolves cleanly rather than hitting `v1` 404.
 
 ## 4. Database Migrations & Seed
 

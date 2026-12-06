@@ -40,6 +40,7 @@ Base URL (local dev): `http://127.0.0.1:8787` (proxied from `http://localhost:51
 ## 5. Google Gemini Intelligence Platform
 | Method | Endpoint | Rate Limit | Purpose |
 |---|---|---|---|
+| `GET` | `/api/v1/gemini/status` | Public | Classified live Gemini & `v1beta` Live model connectivity diagnostic (`?probe=true&refresh=true`, cached 60s) |
 | `GET` | `/api/v1/gemini/agents` | Public | Metadata for all 8 specialized Gemini agents |
 | `POST` | `/api/v1/gemini/agents/:agentId/run` | `30/min` | Execute specific agent (`scholarship_research`, `eligibility_explanation`, etc.) |
 | `POST` | `/api/v1/gemini/compare` | `30/min` | Structured comparison across selected schemes |

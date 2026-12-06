@@ -1,11 +1,11 @@
 import { Calendar, Coins } from 'lucide-react';
 import type { Opportunity } from '../../domain/schemas';
+import { OfficialOrganizationVisual } from '../primitives/OfficialOrganizationVisual';
 
 interface ScholarshipCardProps {
   opportunity: Opportunity;
-  imageSrc: string;
   badgeLabel: string;
-  badgeTone: 'green' | 'blue' | 'purple' | 'teal';
+  badgeTone: 'green' | 'blue' | 'purple' | 'teal' | 'amber';
   onViewDetails: (id: string) => void;
 }
 
@@ -14,6 +14,7 @@ const BADGE_CLASSES: Record<ScholarshipCardProps['badgeTone'], string> = {
   blue: 'bg-[#1455E8] text-white',
   purple: 'bg-[#7C6DFB] text-white',
   teal: 'bg-[#14B8A6] text-white',
+  amber: 'bg-[#D97706] text-white',
 };
 
 function formatShortDate(ms: number): string {
@@ -26,7 +27,6 @@ function formatShortDate(ms: number): string {
 
 export function ScholarshipCard({
   opportunity,
-  imageSrc,
   badgeLabel,
   badgeTone,
   onViewDetails,
@@ -34,22 +34,18 @@ export function ScholarshipCard({
   const amountText = opportunity.benefitAmountText || opportunity.benefitSummary;
   const deadlineLabel = opportunity.deadlineAt
     ? `Apply by: ${formatShortDate(opportunity.deadlineAt)}`
-    : opportunity.applicationStatus === 'rolling'
+    : opportunity.applicationStatus === 'rolling' || opportunity.isRolling
       ? 'Open Year-Round (Official Portal)'
-      : 'Verify Cycle on Official Portal';
+      : 'Verify Deadline on Official Portal';
 
   return (
     <article
       onClick={() => onViewDetails(opportunity.id)}
       className="glass-panel group flex h-full cursor-pointer flex-col overflow-hidden rounded-[18px] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[var(--shadow-drawer)]"
     >
-      {/* Crisp Unwashed Opportunity Image */}
-      <div className="relative h-[126px] w-full overflow-hidden bg-[#E5EEFC]">
-        <img
-          src={imageSrc}
-          alt={opportunity.title}
-          className="h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.03]"
-        />
+      {/* Official Organization Crest / Verified Scheme Visual */}
+      <div className="relative w-full overflow-hidden border-b border-[var(--color-border)]">
+        <OfficialOrganizationVisual opportunity={opportunity} heightClass="h-[126px]" />
         <span
           className={`absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold shadow-sm ${BADGE_CLASSES[badgeTone]}`}
         >

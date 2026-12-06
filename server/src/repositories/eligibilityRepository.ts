@@ -375,6 +375,7 @@ export class EligibilityAssessmentRepository {
       possibly_eligible: 0,
       more_information_required: 0,
       not_eligible: 0,
+      eligibility_cannot_be_verified: 0,
     };
     for (const r of countsRes.rows) {
       counts[r.eligibility_status] = Number(r.cnt ?? 0);
@@ -435,6 +436,7 @@ export class EligibilityAssessmentRepository {
       possibly_eligible: 'Potentially eligible',
       not_eligible: 'Not eligible',
       more_information_required: 'Requires additional information',
+      eligibility_cannot_be_verified: 'Eligibility cannot be verified',
     };
 
     const items: SavedEligibilityAssessmentRow[] = res.rows.map((r) => ({

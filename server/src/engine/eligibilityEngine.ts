@@ -5,7 +5,8 @@ export type Stage5EligibilityStatus =
   | 'eligible'
   | 'possibly_eligible'
   | 'more_information_required'
-  | 'not_eligible';
+  | 'not_eligible'
+  | 'eligibility_cannot_be_verified';
 
 export type ApplicationPeriodStatus =
   | 'open'
@@ -50,7 +51,12 @@ export interface StudentEligibilityProfile {
 
 export interface Stage5EligibilityEvaluation {
   status: Stage5EligibilityStatus;
-  label: 'Eligible' | 'Potentially eligible' | 'Not eligible' | 'Requires additional information';
+  label:
+    | 'Eligible'
+    | 'Potentially eligible'
+    | 'Not eligible'
+    | 'Requires additional information'
+    | 'Eligibility cannot be verified';
   whyQualifies: string;
   satisfiedConditions: string[];
   unmetConditions: string[];
@@ -153,6 +159,8 @@ export function statusDisplayLabel(
       return 'Potentially eligible';
     case 'not_eligible':
       return 'Not eligible';
+    case 'eligibility_cannot_be_verified':
+      return 'Eligibility cannot be verified';
     default:
       return 'Requires additional information';
   }
@@ -463,8 +471,12 @@ export function evaluateOpportunityEligibility(
     }
   } else if (oppRegion === 'IN') {
     if (!effectiveRegion) {
-      missingFields.add('regionCode');
-      unverified.add('Indian state/residence unverified');
+      if (opportunity.domicileRequired) {
+        missingFields.add('regionCode');
+        unverified.add('Indian state/residence unverified');
+      } else {
+        satisfied.add('All-India scope (open across Indian states)');
+      }
     } else if (effectiveRegion === 'IN' || effectiveRegion.startsWith('IN-')) {
       satisfied.add(`Met: All-India domicile satisfied (${effectiveRegion})`);
     }
@@ -500,10 +512,14 @@ export function evaluateOpportunityEligibility(
     }
   }
 
-  // 8. Gender-specific eligibility ONLY when scheme specifies gender restriction
-  const reqGenders = (opportunity.allowedGenders ?? [])
+  // 8. Gender-specific eligibility ONLY when scheme restricts to specific gender(s)
+  const rawGenders = (opportunity.allowedGenders ?? [])
     .map((g) => g.toLowerCase())
     .filter((g) => g && g !== 'all');
+  const isAllGendersOpen =
+    rawGenders.length === 0 ||
+    (rawGenders.includes('female') && rawGenders.includes('male'));
+  const reqGenders = isAllGendersOpen ? [] : rawGenders;
   if (reqGenders.length > 0) {
     const gender = typeof enrichedProfile.gender === 'string' ? enrichedProfile.gender.toLowerCase() : undefined;
     if (!gender) {
@@ -535,7 +551,35 @@ export function evaluateOpportunityEligibility(
     }
   }
 
-  // 10. Application period check
+  // 10. Institution-type / institution-verification check when applicable
+  const instType =
+    typeof enrichedProfile.institutionType === 'string'
+      ? enrichedProfile.institutionType.toLowerCase()
+      : undefined;
+  const instName =
+    typeof enrichedProfile.institutionName === 'string'
+      ? enrichedProfile.institutionName.trim()
+      : undefined;
+  const requiresPremierOrGovtInst =
+    /\b(iit|nit|iiit|premier institution|central universit)\b/i.test(
+      `${opportunity.title} ${opportunity.summary} ${(opportunity.eligibleGroups ?? []).join(' ')}`,
+    );
+  const requiresGovtOrAidedInst =
+    /\b(government\s*college|govt\.?\s*(?:school|college|institution)|government[\s-]aided)\b/i.test(
+      `${opportunity.summary} ${(opportunity.eligibleGroups ?? []).join(' ')}`,
+    );
+  if (requiresPremierOrGovtInst && !instName && !instType) {
+    missingFields.add('institutionName');
+    unverified.add('Institution verification needed (premier / central institution criteria apply)');
+  } else if (instName || instType) {
+    if (requiresGovtOrAidedInst && instType === 'private') {
+      unmet.add('Institution restriction: scheme targets Government or Government-aided institutions');
+    } else if (instName) {
+      satisfied.add(`Institution noted: ${instName}`);
+    }
+  }
+
+  // 11. Application period check
   const period = evaluateApplicationPeriod(opportunity, nowMs);
   if (period.periodStatus === 'closed') {
     unmet.add(period.summary);
@@ -546,7 +590,7 @@ export function evaluateOpportunityEligibility(
     satisfied.add(`Application window: ${period.summary}`);
   }
 
-  // 11. Mandatory document readiness check
+  // 12. Mandatory document readiness check
   const availNormalized = new Set<string>();
   for (const d of availableDocTypes) {
     availNormalized.add(d);
@@ -575,10 +619,21 @@ export function evaluateOpportunityEligibility(
     }
   }
 
-  // Derive authoritative 4-state status
+  const schemeUnverified =
+    opportunity.verificationStatus !== 'officially_verified' &&
+    opportunity.verificationStatus !== 'expired';
+  if (schemeUnverified) {
+    unverified.add(
+      `Scheme eligibility rules cannot yet be officially verified (status: ${opportunity.verificationStatus}; verify rules on ${opportunity.sourceUrl})`,
+    );
+  }
+
+  // Derive authoritative 5-state status (4 eligible/info states + unverified-scheme guard)
   let status: Stage5EligibilityStatus;
   if (unmet.size > 0 || ast.astState === 'not_eligible') {
     status = 'not_eligible';
+  } else if (schemeUnverified) {
+    status = 'eligibility_cannot_be_verified';
   } else if (missingFields.size > 0 || ast.astState === 'more_info') {
     status = 'more_information_required';
   } else if (hasAdvisoryOnly || ast.astState === 'possibly') {
@@ -600,9 +655,11 @@ export function evaluateOpportunityEligibility(
         }.`
       : status === 'not_eligible'
         ? unmetList[0] ?? 'Does not meet mandatory scheme criteria.'
-        : status === 'possibly_eligible'
-          ? `Core criteria match, with advisory/cycle notes to confirm (${unverifiedList[0] ?? 'check portal guidelines'}).`
-          : `Requires additional profile information (${Array.from(missingFields).join(', ')}) to confirm eligibility.`;
+        : status === 'eligibility_cannot_be_verified'
+          ? `Eligibility cannot be verified because this scheme record is awaiting official source verification (${opportunity.sourceUrl}).`
+          : status === 'possibly_eligible'
+            ? `Core criteria match, with advisory/cycle notes to confirm (${unverifiedList[0] ?? 'check portal guidelines'}).`
+            : `Potentially eligible — requires additional profile information (${Array.from(missingFields).join(', ')}) to confirm eligibility.`;
 
   const baseScore =
     status === 'eligible'

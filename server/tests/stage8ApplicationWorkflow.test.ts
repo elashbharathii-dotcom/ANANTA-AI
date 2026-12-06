@@ -223,6 +223,14 @@ describe('Stage 8 Backend — Complete 8-Step Scholarship Application, Gemini Pr
     expect(prepBody.submitted).toBe(false);
     expect(prepBody.requiresStudentReview).toBe(true);
     expect(prepBody.personalStatementDraft).toContain('Stage 8 Sandbox Official API Scholarship');
+    expect(typeof prepBody.scholarshipEssayDraft).toBe('string');
+    expect(prepBody.scholarshipEssayDraft.length).toBeGreaterThan(20);
+    expect(typeof prepBody.statementOfPurposeDraft).toBe('string');
+    expect(prepBody.statementOfPurposeDraft.length).toBeGreaterThan(20);
+    expect(typeof prepBody.financialNeedStatement).toBe('string');
+    expect(typeof prepBody.careerGoalsStatement).toBe('string');
+    expect(typeof prepBody.achievementSummary).toBe('string');
+    expect(typeof prepBody.fallbackUsed).toBe('boolean');
     expect(prepBody.checklistItems.length).toBeGreaterThan(0);
     expect(prepBody.missingInfoDetected.some((m: string) => m.includes('Income Certificate'))).toBe(true);
 
@@ -257,6 +265,19 @@ describe('Stage 8 Backend — Complete 8-Step Scholarship Application, Gemini Pr
     });
     expect(fakeSubmittedRes.statusCode).toBe(422);
     expect(fakeSubmittedRes.json().error).toBe('EVIDENCE_REQUIRED_FOR_SUBMISSION');
+
+    // 4B. Invalid state transition rejected: cannot jump from 'preparing' directly to 'approved'
+    const invalidJumpRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/applications/${apiAppId}/status`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        portalStatus: 'approved',
+        receiptReference: 'FAKE-JUMP-001',
+      },
+    });
+    expect(invalidJumpRes.statusCode).toBe(422);
+    expect(invalidJumpRes.json().error).toBe('INVALID_STATUS_TRANSITION');
 
     // 5. Step 5: Student Review must be confirmed
     const reviewFail = await app.inject({
@@ -413,5 +434,27 @@ describe('Stage 8 Backend — Complete 8-Step Scholarship Application, Gemini Pr
       payload: { portalStatus: 'rejected' },
     });
     expect(crossPatch.statusCode).toBe(404);
+
+    // Approved terminal application cannot be reverted to 'preparing' by a student
+    const revertTerminal = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/applications/${guidedAppId}/status`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { portalStatus: 'preparing' },
+    });
+    expect(revertTerminal.statusCode).toBe(422);
+    expect(revertTerminal.json().error).toBe('INVALID_STATUS_TRANSITION');
+
+    // Canonical lifecycle status is exposed alongside portalStatus
+    const listSubsRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/applications',
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(listSubsRes.statusCode).toBe(200);
+    const guidedListed = (listSubsRes.json().items as Array<Record<string, unknown>>).find(
+      (x) => x.applicationId === guidedAppId,
+    );
+    expect(guidedListed?.canonicalStatus).toBe('AWARDED');
   });
 });

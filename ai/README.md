@@ -1,6 +1,6 @@
 # AI & Gemini Intelligence Platform (`ANANTA AI`)
 
-ANANTA AI integrates **Google Gemini (`@google/genai`, `gemini-2.5-flash`)** through a single unified backend provider with deterministic safety guardrails.
+ANANTA AI integrates **Google Gemini (`@google/genai`, `gemini-3.5-flash-lite`, plus Live API `gemini-3.8-live` over `v1beta`)** through a single unified backend provider with deterministic safety guardrails.
 
 ## Core Architecture
 - **Unified Provider & Security Guardrails**: [`../server/src/gemini/geminiProvider.ts`](../server/src/gemini/geminiProvider.ts) (`detectAndSanitizePromptInjection`, PII scrubbing, rate telemetry, audit logs in `gemini_agent_audit_logs`)

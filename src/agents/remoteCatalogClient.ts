@@ -639,6 +639,7 @@ export async function sendAssistantChatTurn(input: {
   persistHistory: boolean;
   aiConsentGranted: boolean;
   sessionId?: string;
+  activeOpportunityId?: string;
   syncSubjectId?: string;
   token?: string | null;
   scrubbedProfileSummary?: {
@@ -671,6 +672,7 @@ export async function sendAssistantChatTurn(input: {
         message: cleaned,
         language: input.language,
         sessionId: input.sessionId,
+        activeOpportunityId: input.activeOpportunityId,
         persistHistory: input.persistHistory,
         aiConsentGranted: input.aiConsentGranted,
         scrubbedProfileSummary: input.scrubbedProfileSummary,
@@ -1355,20 +1357,41 @@ export async function confirmDocumentMetadataRemote(input: {
 
 export interface GeminiStatusResponse {
   configured: boolean;
+  geminiConfigured?: boolean;
+  connected?: boolean;
+  status?: string;
   model: string;
   liveModel?: string;
+  liveApiVersion?: string;
+  liveSupported?: boolean;
+  error?: string | null;
+  checkedAt?: string;
+  latencyMs?: number;
+  cached?: boolean;
   customBaseUrlConfigured?: boolean;
   envValid: boolean;
   validationError: string | null;
   connectivity: {
-    reachable: boolean;
-    error?: string;
+    geminiConfigured?: boolean;
+    connected?: boolean;
+    reachable?: boolean;
+    status?: string;
+    liveSupported?: boolean;
+    error?: string | null;
+    checkedAt?: string;
   } | null;
 }
 
-export async function fetchGeminiStatus(probe = false): Promise<GeminiStatusResponse | null> {
+export async function fetchGeminiStatus(
+  probe = false,
+  refresh = false,
+): Promise<GeminiStatusResponse | null> {
   try {
-    const res = await fetch(`/api/v1/gemini/status${probe ? '?probe=true' : ''}`, {
+    const params = new URLSearchParams();
+    if (probe) params.set('probe', 'true');
+    if (refresh) params.set('refresh', 'true');
+    const qs = params.toString();
+    const res = await fetch(`/api/v1/gemini/status${qs ? `?${qs}` : ''}`, {
       headers: { accept: 'application/json' },
     });
     if (!res.ok) return null;
@@ -1909,6 +1932,8 @@ export async function fetchApplicationDocChecklists(input: {
 // Stage 8 Client API: Real Application Preparation, Submission & Tracking
 // =========================================================================
 export type Stage8PortalStatus =
+  | 'not_started'
+  | 'in_progress'
   | 'draft'
   | 'preparing'
   | 'ready_for_review'
@@ -1976,6 +2001,12 @@ export interface Stage8PrepAssistResponseDTO {
   eligibilityStatus: string;
   eligibilityLabel: string;
   personalStatementDraft: string;
+  scholarshipEssayDraft?: string;
+  statementOfPurposeDraft?: string;
+  educationalBackgroundSummary?: string;
+  financialNeedStatement?: string;
+  careerGoalsStatement?: string;
+  achievementSummary?: string;
   applicationDescriptionDraft: string;
   prefilledFormFields: Array<{
     fieldKey: string;
@@ -2054,7 +2085,7 @@ export async function assistStage8ApplicationPreparation(input: {
 export async function saveStage8ApplicationDraft(input: {
   syncSubjectId?: string;
   opportunityId: string;
-  portalStatus?: 'draft' | 'preparing' | 'ready_for_review';
+  portalStatus?: 'not_started' | 'in_progress' | 'draft' | 'preparing' | 'ready_for_review';
   cycleLabel?: string;
   draftPayload: Stage8ApplicationRecordDTO['draftPayload'];
   aiAssistanceNotes?: Record<string, unknown> | null;

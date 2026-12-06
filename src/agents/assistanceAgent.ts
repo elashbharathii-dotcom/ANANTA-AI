@@ -300,7 +300,16 @@ export async function prepareScholarshipApplicationDraft(
   }
 
   const fields = resolveSchemaFields(opportunity);
-  const requiredProfileKeys = Array.from(new Set(fields.map((f) => f.profileKey)));
+  const aliasProfileKeys: Record<string, string[]> = {
+    annualHouseholdIncomeInr: ['annualHouseholdIncomeInr', 'annualHouseholdIncomeUsd'],
+    annualHouseholdIncomeUsd: ['annualHouseholdIncomeUsd', 'annualHouseholdIncomeInr'],
+    regionCode: ['regionCode', 'domicileState'],
+    domicileState: ['domicileState', 'regionCode'],
+    courseType: ['courseType', 'courseName', 'courseOrStream'],
+  };
+  const requiredProfileKeys = Array.from(
+    new Set(fields.flatMap((f) => aliasProfileKeys[f.profileKey] ?? [f.profileKey])),
+  );
 
   // Delegate strictly scoped reads to existing ProfileIntelligenceAgent & DocumentIntelligenceAgent
   const profileRes = await runProfileIntelligenceAgent({
@@ -331,7 +340,10 @@ export async function prepareScholarshipApplicationDraft(
 
   for (const spec of fields) {
     const userVal = userProvidedFields[spec.fieldKey];
-    const profileAttr = scopedProfile[spec.profileKey];
+    const candidateKeys = aliasProfileKeys[spec.profileKey] ?? [spec.profileKey];
+    const profileAttr = candidateKeys
+      .map((k) => scopedProfile[k])
+      .find((a) => a && a.value !== '' && a.value !== undefined);
     let resolvedVal: AttributeValue | null = null;
     let source: DraftFieldSummary['source'] = 'missing';
 

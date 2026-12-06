@@ -295,6 +295,8 @@ export class OpportunityRepository {
                renewal_conditions = $45,
                domicile_required = $46,
                disability_percent_min = $47,
+               official_logo_url = $48,
+               official_scheme_image_url = $49,
                canonical_source_url = $18,
                application_url = $19,
                published_at = $20,
@@ -357,6 +359,8 @@ export class OpportunityRepository {
             draft.renewalConditions ?? null,
             Boolean(draft.domicileRequired),
             draft.disabilityPercentMin ?? null,
+            draft.officialLogoUrl ?? null,
+            draft.officialSchemeImageUrl ?? null,
           ],
         );
       } else {
@@ -373,7 +377,8 @@ export class OpportunityRepository {
              allowed_genders, allowed_categories, course_types, education_levels,
              academic_year, application_status, scholarship_sub_category, data_completeness_score,
              department, notification_url, min_family_income_inr, payment_frequency,
-             renewal_conditions, domicile_required, disability_percent_min
+             renewal_conditions, domicile_required, disability_percent_min,
+             official_logo_url, official_scheme_image_url
            ) VALUES (
              $1, $2, $3, $4::jsonb, $5, $6, $7,
              $8, $9, $10::jsonb, $11, $12,
@@ -385,7 +390,7 @@ export class OpportunityRepository {
              $33, $34, $35, $36,
              $37, $38, $39, $40,
              $41, $42, $43, $44,
-             $45, $46, $47
+             $45, $46, $47, $48, $49
            ) RETURNING id`,
           [
             draft.externalSourceKey,
@@ -435,6 +440,8 @@ export class OpportunityRepository {
             draft.renewalConditions ?? null,
             Boolean(draft.domicileRequired),
             draft.disabilityPercentMin ?? null,
+            draft.officialLogoUrl ?? null,
+            draft.officialSchemeImageUrl ?? null,
           ],
         );
         opportunityId = inserted.rows[0]!.id;
@@ -875,6 +882,33 @@ export class OpportunityRepository {
             : null,
         sourceUrl: String(r.canonical_source_url),
         applicationUrl: r.application_url ? String(r.application_url) : String(r.canonical_source_url),
+        officialLogoUrl: r.official_logo_url ? String(r.official_logo_url) : null,
+        officialSchemeImageUrl: r.official_scheme_image_url ? String(r.official_scheme_image_url) : null,
+        dataFreshnessStatus: (() => {
+          const vs = String(r.verification_status ?? '');
+          const deadlineMs = toTimestampMs(r.deadline_at);
+          const rolling = Boolean(r.is_rolling);
+          if (vs === 'expired' || (deadlineMs !== null && deadlineMs < Date.now() && !rolling)) {
+            return 'expired' as const;
+          }
+          if (vs !== 'officially_verified') {
+            return 'unverified' as const;
+          }
+          const checkMs = toTimestampMs(r.last_url_check_at);
+          const httpCode = r.last_url_http_status !== null && r.last_url_http_status !== undefined
+            ? Number(r.last_url_http_status)
+            : null;
+          if (
+            checkMs !== null &&
+            Date.now() - checkMs <= 24 * 60 * 60 * 1000 &&
+            httpCode !== null &&
+            httpCode >= 200 &&
+            httpCode < 400
+          ) {
+            return 'live' as const;
+          }
+          return 'cached' as const;
+        })(),
         publishedAt: toTimestampMs(r.published_at),
         integrationMode: (r.integration_mode as OpportunityDTO['integrationMode']) ?? 'guided_portal',
         applicationSchema: parseJsonField(r.application_schema, null),

@@ -23,7 +23,8 @@ describe('ANANTA UNIVERSAL INTELLIGENCE — Gemini Service, 8-Agent Orchestrator
       ADMIN_API_TOKEN: 'test_admin_token_at_least_16_chars',
       AUTH_SECRET: 'test_hmac_auth_secret_at_least_16',
       GEMINI_API_KEY: '',
-      GEMINI_MODEL: 'gemini-3.8-flash',
+      GEMINI_MODEL: 'gemini-3.5-flash-lite',
+      GEMINI_LIVE_MODEL: 'gemini-3.8-live',
     });
     app = await createServerApp({ db, env, logger: false });
 
@@ -58,8 +59,11 @@ describe('ANANTA UNIVERSAL INTELLIGENCE — Gemini Service, 8-Agent Orchestrator
       connectivity: { geminiConfigured: boolean; connected: boolean; error: string | null };
     };
     expect(body.geminiConfigured).toBe(false);
-    expect(body.model).toBe('gemini-3.8-flash');
-    expect(body.tools).toHaveLength(12);
+    expect(body.model).toBe('gemini-3.5-flash-lite');
+    expect(body.liveModel).toBe('gemini-3.8-live');
+    expect(body.tools).toHaveLength(GEMINI_FUNCTION_DECLARATIONS.length);
+    expect(body.tools).toHaveLength(13);
+    expect(body.tools).toContain('getSavedApplications');
     expect(body.tools).toEqual(GEMINI_FUNCTION_DECLARATIONS.map((d) => d.name));
     expect(body.domains).toHaveLength(UNIVERSAL_DOMAIN_MODULES.length);
     expect(body.connectivity.connected).toBe(false);
@@ -196,6 +200,7 @@ describe('ANANTA UNIVERSAL INTELLIGENCE — Gemini Service, 8-Agent Orchestrator
       },
       { toolName: 'generateApplicationChecklist', args: { opportunityId: sampleOpportunityId } },
       { toolName: 'getUpcomingDeadlines', args: { withinDays: 90 } },
+      { toolName: 'getSavedApplications', args: { limit: 10 } },
       { toolName: 'searchOfficialGovernmentSchemes', args: { query: 'AICTE Pragati' } },
     ];
 
@@ -252,6 +257,21 @@ describe('ANANTA UNIVERSAL INTELLIGENCE — Gemini Service, 8-Agent Orchestrator
       expect(confirmedBody.executed).toBe(true);
       expect(confirmedBody.confirmationRequired).toBe(false);
     }
+
+    // updateApplicationProgress must reject setting stage='submitted' without portal receipt evidence
+    const blockedSubmitted = await app.inject({
+      method: 'POST',
+      url: '/api/v1/universal/execute-tool',
+      headers: { 'x-sync-subject-id': subjectId },
+      payload: {
+        toolName: 'updateApplicationProgress',
+        args: { opportunityId: sampleOpportunityId, stage: 'submitted' },
+        userConfirmed: true,
+      },
+    });
+    expect(blockedSubmitted.statusCode).toBe(200);
+    const blockedSubmittedBody = blockedSubmitted.json() as { executed: boolean; result: Record<string, unknown> };
+    expect(blockedSubmittedBody.executed).toBe(false);
   });
 
   it('runs the Hackathon Demonstration Mode end-to-end with verified scholarship matches', async () => {
@@ -290,10 +310,17 @@ describe('ANANTA UNIVERSAL INTELLIGENCE — Gemini Service, 8-Agent Orchestrator
         });
         expect(res.statusCode).toBe(200);
         const body = res.json() as {
-          connectivity: { geminiConfigured: boolean; connected: boolean };
+          connectivity: {
+            geminiConfigured: boolean;
+            connected: boolean;
+            status: string;
+            liveSupported?: boolean;
+          };
         };
         expect(body.connectivity.geminiConfigured).toBe(true);
         expect(body.connectivity.connected).toBe(true);
+        expect(body.connectivity.status).toBe('CONNECTED');
+        expect(body.connectivity.liveSupported).toBe(true);
       } finally {
         await liveApp.close();
       }

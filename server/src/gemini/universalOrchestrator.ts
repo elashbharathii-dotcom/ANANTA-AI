@@ -43,6 +43,8 @@ export interface UniversalRunResponse {
   geminiUsed: boolean;
   geminiModel: string;
   geminiConfigured: boolean;
+  fallbackTriggered: boolean;
+  fallbackReason: string | null;
   documentConsentApplied: boolean;
   understanding: UniversalUnderstanding;
   agentTasks: Array<{
@@ -227,7 +229,7 @@ export class GeminiUniversalOrchestrator {
     ].join('\n');
 
     let understanding: UniversalUnderstanding | null = null;
-    let geminiUsed = false;
+    let understandingUsedGemini = false;
     let geminiErrorMsg: string | null = null;
 
     if (req.aiConsentGranted || req.sampleDemoMode) {
@@ -236,7 +238,7 @@ export class GeminiUniversalOrchestrator {
         parts: geminiParts,
         systemInstruction: systemPrompt,
       });
-      geminiUsed = geminiRes.usedGemini;
+      understandingUsedGemini = geminiRes.usedGemini;
       understanding = geminiRes.understanding;
       if (!geminiRes.usedGemini && geminiRes.error) {
         geminiErrorMsg = geminiRes.error;
@@ -280,7 +282,7 @@ export class GeminiUniversalOrchestrator {
         recommended_actions: [],
         required_tools: ['searchScholarships', 'checkEligibility', 'verifyScholarshipSource', 'identifyMissingDocuments'],
         source_requirements: ['Official NIC / NSP / AICTE / UGC / State portal verification'],
-        confidence: geminiUsed ? 0.85 : 0.62,
+        confidence: understandingUsedGemini ? 0.85 : 0.62,
         requires_user_confirmation: true,
       });
     }
@@ -290,7 +292,7 @@ export class GeminiUniversalOrchestrator {
       'multimodal_extraction',
       'completed',
       'Extracting important details',
-      `${understanding.extracted_facts.length} fact(s) extracted (${geminiUsed ? 'Gemini Multimodal' : 'Local Parser'})`,
+      `${understanding.extracted_facts.length} fact(s) extracted (${understandingUsedGemini ? 'Gemini Multimodal' : 'Local Parser'})`,
       Date.now() - s2Start,
     );
 
@@ -442,7 +444,9 @@ export class GeminiUniversalOrchestrator {
     understanding.recommended_actions = plannedActions;
 
     let finalSynthesis = '';
-    if (geminiUsed) {
+    let synthesisUsedGemini = false;
+    let synthesisErrorMsg: string | null = null;
+    if ((req.aiConsentGranted || req.sampleDemoMode) && this.gemini.isConfigured()) {
       const domainNotice =
         UNIVERSAL_DOMAIN_MODULES.find((d) => d.domainId === understanding!.domain)?.safetyPolicy ??
         '';
@@ -471,7 +475,18 @@ export class GeminiUniversalOrchestrator {
         onTextChunk: (txt) => onEvent?.({ type: 'chunk', text: txt }),
       });
       finalSynthesis = synthesisRes.answer;
+      synthesisUsedGemini = synthesisRes.usedGemini && Boolean(synthesisRes.answer);
+      if (!synthesisUsedGemini && synthesisRes.error) {
+        synthesisErrorMsg = synthesisRes.error;
+      }
     }
+
+    const geminiUsed = understandingUsedGemini || synthesisUsedGemini;
+    const fallbackReason =
+      !synthesisUsedGemini || !understandingUsedGemini
+        ? synthesisErrorMsg ?? geminiErrorMsg ?? (!this.gemini.isConfigured() ? 'API_KEY_MISSING: GEMINI_API_KEY is not configured.' : null)
+        : null;
+    const fallbackTriggered = Boolean(!understandingUsedGemini || !synthesisUsedGemini);
 
     if (!finalSynthesis) {
       const topLines = evaluatedMatches.slice(0, 4).map(
@@ -479,9 +494,13 @@ export class GeminiUniversalOrchestrator {
           `${idx + 1}. **${m.title}** (${m.benefit}) — **${m.label}**: ${m.reasons[0] ?? 'Check rules'}. Missing docs: ${m.missingDocuments.length ? m.missingDocuments.join(', ') : 'None detected'}. Official URL: ${m.officialUrl}`,
       );
       finalSynthesis = [
-        geminiUsed
+        synthesisUsedGemini
           ? 'Gemini synthesis completed cleanly.'
-          : 'Processed with deterministic ANANTA rule engine (configure GEMINI_API_KEY in server/.env for live Gemini multimodal & LLM synthesis).',
+          : understandingUsedGemini
+            ? `Deterministic synthesis summary (Stage 2 Gemini extraction succeeded; Stage 6 synthesis used deterministic fallback${synthesisErrorMsg ? `: ${synthesisErrorMsg}` : ''}).`
+            : !this.gemini.isConfigured()
+              ? 'Processed with deterministic ANANTA rule engine (configure GEMINI_API_KEY in server/.env for live Gemini multimodal & LLM synthesis).'
+              : `Processed with deterministic fallback (${fallbackReason ?? 'Gemini unavailable'}).`,
         topLines.join('\n'),
       ]
         .filter(Boolean)
@@ -570,6 +589,8 @@ export class GeminiUniversalOrchestrator {
       geminiUsed,
       geminiModel: this.gemini.model,
       geminiConfigured: this.gemini.isConfigured(),
+      fallbackTriggered,
+      fallbackReason,
       documentConsentApplied: consentGrantedForDocs,
       understanding,
       agentTasks: tasks,

@@ -9,6 +9,7 @@
     "start": "tsx src/index.ts",
     "migrate": "tsx src/db/migrateCli.ts",
     "backup": "tsx src/db/backupRestoreCli.ts",
+    "db:recover": "tsx src/db/backupRestoreCli.ts --recover",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

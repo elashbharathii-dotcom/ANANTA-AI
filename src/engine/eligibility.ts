@@ -182,15 +182,38 @@ function evaluateNode(
   };
 }
 
+function normalizeIndianRegion(raw: string): string {
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'IN-TS') return 'IN-TG';
+  return upper;
+}
+
+function isRegionMatch(requiredRegionCode: string, actualValue: AttributeValue): boolean {
+  const reqNorm = normalizeIndianRegion(requiredRegionCode);
+  if (reqNorm === 'GLOBAL' || reqNorm === 'ALL') return true;
+  const actualStr = typeof actualValue === 'string' ? normalizeIndianRegion(actualValue) : '';
+  if (!actualStr) return false;
+  if (actualStr === 'GLOBAL') return true;
+  if (reqNorm === 'IN') {
+    return actualStr === 'IN' || actualStr.startsWith('IN-');
+  }
+  return actualStr === reqNorm;
+}
+
 function allowedRegionsFor(requiredRegionCode: string): string[] {
-  // 'IN' permits national + Indian state ISO-3166-2 codes
-  if (requiredRegionCode === 'IN') {
+  const reqNorm = normalizeIndianRegion(requiredRegionCode);
+  if (reqNorm === 'IN') {
     return [
-      'IN', 'IN-TN', 'IN-KA', 'IN-KL', 'IN-MH', 'IN-AP', 'IN-TS', 'IN-DL',
-      'IN-UP', 'IN-WB', 'IN-GJ', 'IN-RJ', 'GLOBAL',
+      'IN', 'IN-AP', 'IN-AR', 'IN-AS', 'IN-BR', 'IN-CG', 'IN-GA', 'IN-GJ',
+      'IN-HR', 'IN-HP', 'IN-JH', 'IN-KA', 'IN-KL', 'IN-MP', 'IN-MH', 'IN-MN',
+      'IN-ML', 'IN-MZ', 'IN-NL', 'IN-OR', 'IN-OD', 'IN-PB', 'IN-RJ', 'IN-SK',
+      'IN-TN', 'IN-TG', 'IN-TS', 'IN-TR', 'IN-UP', 'IN-UK', 'IN-UT', 'IN-WB',
+      'IN-AN', 'IN-CH', 'IN-DN', 'IN-DD', 'IN-DL', 'IN-JK', 'IN-LA', 'IN-LD',
+      'IN-PY', 'GLOBAL',
     ];
   }
-  return [requiredRegionCode, 'GLOBAL'];
+  if (reqNorm === 'IN-TG') return ['IN-TG', 'IN-TS', 'GLOBAL'];
+  return [reqNorm, 'GLOBAL'];
 }
 
 export function evaluateEligibility(
@@ -219,6 +242,18 @@ export function evaluateEligibility(
       : predicate;
 
   const result = evaluateNode(effectivePredicate, profile, now);
+  // Ensure normalized region compatibility even for any unlisted Indian sub-region code
+  if (
+    requiredRegionCode &&
+    profile.regionCode?.value !== undefined &&
+    isRegionMatch(requiredRegionCode, profile.regionCode.value)
+  ) {
+    for (const c of result.criteria) {
+      if (c.id === `r_region_${requiredRegionCode}` && c.outcome === 'unmet') {
+        c.outcome = 'met';
+      }
+    }
+  }
   const missingFields = Array.from(
     new Set(
       result.criteria

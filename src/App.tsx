@@ -155,6 +155,7 @@ export function App() {
     return loadPersistedAuthSession()?.expiresAt ?? null;
   });
   const [chatInitialPrompt, setChatInitialPrompt] = useState<string | null>(null);
+  const [chatOpportunityId, setChatOpportunityId] = useState<string | undefined>(undefined);
   const [headerSearchQuery, setHeaderSearchQuery] = useState('');
   const [discoverInitialQuery, setDiscoverInitialQuery] = useState<string | undefined>(undefined);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -183,10 +184,14 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void fetchGeminiStatus()
+    void fetchGeminiStatus(true)
       .then((status) => {
         if (!active || !status) return;
-        setGeminiActive(Boolean(status.configured));
+        const isLiveConnected =
+          typeof status.connected === 'boolean'
+            ? status.connected
+            : Boolean(status.connectivity?.connected ?? status.connectivity?.reachable ?? status.configured);
+        setGeminiActive(isLiveConnected);
         setGeminiModelName(status.model);
       })
       .catch(() => {});
@@ -981,8 +986,9 @@ export function App() {
                   setApplicationTarget(detailAssessment.opportunity)
                 }
                 onAskAi={() => {
+                  setChatOpportunityId(detailAssessment.opportunity.id);
                   setChatInitialPrompt(
-                    `Explain eligibility, required documents, and application steps for ${detailAssessment.opportunity.title}`,
+                    `Check whether I can apply, explain missing documents, and guide me through the official application process for ${detailAssessment.opportunity.title}`,
                   );
                   navigateTo('chat');
                 }}
@@ -1060,6 +1066,7 @@ export function App() {
                 currentUser={currentUser}
                 authToken={authToken}
                 initialPrompt={chatInitialPrompt}
+                activeOpportunityId={chatOpportunityId}
                 onOpenDetail={(id) => void handleOpenDetail(id)}
                 onNavigateProfile={() => navigateTo('roles')}
                 onPrepareApplication={(opp) => setApplicationTarget(opp)}
@@ -1255,6 +1262,7 @@ export function App() {
         vaultKey={vaultKey}
         locale={locale}
         presentationMode={presentationMode}
+        onQuickUploadDocument={handleUploadDocument}
         onClose={() => setApplicationTarget(null)}
         onSubmissionComplete={() => pushToast('Application progress updated')}
       />

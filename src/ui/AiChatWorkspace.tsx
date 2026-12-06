@@ -63,6 +63,7 @@ interface AiChatWorkspaceProps {
   currentUser: AuthUser | null;
   authToken: string | null;
   initialPrompt?: string | null;
+  activeOpportunityId?: string;
   onOpenDetail: (opportunityId: string) => void;
   onNavigateProfile: () => void;
   onPrepareApplication?: (opportunity: Opportunity) => void;
@@ -77,16 +78,16 @@ interface AiChatWorkspaceProps {
 
 const SUGGESTED_PROMPTS: Record<LocaleCode, string[]> = {
   en: [
-    'Which verified scholarships match my current profile?',
-    'Explain AICTE Pragati benefits and Rajya Sabha disbursement statistics',
-    'How do I log in to National Scholarship Portal (NSP) using OTR or APAAR?',
-    'Find scholarships for Tamil Nadu Government-school girl students',
+    'I am studying B.Tech in Tamil Nadu. Find scholarships for which I qualify.',
+    'Which documents am I missing?',
+    'Help me prepare my application.',
+    'Guide me through the official application process.',
   ],
   ta: [
-    'என் தற்போதைய சுயவிவரத்திற்குப் பொருந்தும் உதவித்தொகைகள் எவை?',
-    'AICTE பிரகதி உதவித்தொகை மற்றும் வரலாற்றுப் புள்ளிவிவரங்களை விளக்கவும்',
-    'NSP இணையதளத்தில் OTR அல்லது APAAR மூலம் எவ்வாறு உள்நுழைவது?',
-    'தமிழ்நாடு அரசுப் பள்ளி மாணவிகளுக்கான உதவித்தொகைகளைத் தேடவும்',
+    'நான் தமிழ்நாட்டில் B.Tech படிக்கிறேன். எனக்குத் தகுதியான உதவித்தொகைகளைக் கண்டறியவும்.',
+    'எந்த ஆவணங்கள் என்னிடம் இல்லை?',
+    'என் விண்ணப்பத்தைத் தயார் செய்ய உதவுங்கள்.',
+    'அதிகாரப்பூர்வ விண்ணப்ப நடைமுறையைப் படிப்படியாக வழிகாட்டவும்.',
   ],
 };
 
@@ -101,6 +102,7 @@ export function AiChatWorkspace({
   currentUser,
   authToken,
   initialPrompt,
+  activeOpportunityId,
   onOpenDetail,
   onNavigateProfile,
   onPrepareApplication,
@@ -140,7 +142,7 @@ export function AiChatWorkspace({
 
   useEffect(() => {
     let cancelled = false;
-    void fetchGeminiStatus()
+    void fetchGeminiStatus(true)
       .then((status) => {
         if (!cancelled && status) {
           setGeminiStatus(status);
@@ -264,6 +266,7 @@ export function AiChatWorkspace({
         persistHistory: persistConsent,
         aiConsentGranted,
         sessionId,
+        activeOpportunityId,
         syncSubjectId: currentUser?.syncSubjectId ?? syncSubjectId,
         authToken,
       });
@@ -336,16 +339,19 @@ export function AiChatWorkspace({
                 </h2>
                 {geminiStatus && (
                   <span
+                    title={geminiStatus.error ?? `Model: ${geminiStatus.model}`}
                     className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
-                      geminiStatus.configured
+                      geminiStatus.connected ?? geminiStatus.configured
                         ? 'border-[var(--color-success-border)] bg-[var(--color-success-bg)] text-[var(--color-success-fg)]'
                         : 'border-[var(--color-border-strong)] bg-white/80 text-[var(--color-fg-muted)]'
                     }`}
                   >
                     <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
-                    {geminiStatus.configured
+                    {(geminiStatus.connected ?? geminiStatus.configured)
                       ? `Gemini ${geminiStatus.model} Active`
-                      : 'Grounded Deterministic Mode'}
+                      : geminiStatus.configured && geminiStatus.status
+                        ? `Gemini ${geminiStatus.status} — Deterministic Mode`
+                        : 'Grounded Deterministic Mode'}
                   </span>
                 )}
               </div>

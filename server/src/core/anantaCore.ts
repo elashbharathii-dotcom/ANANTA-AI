@@ -158,12 +158,17 @@ export class AnantaCoreOrchestrator {
   async runAssistantChat(
     req: AssistantChatRequest,
     route = '/api/v1/assistant/chat',
+    syncSubjectId?: string | null,
   ): Promise<{
     traceId: string;
     durationMs: number;
     reply: string;
     geminiUsed: boolean;
     geminiModel: string;
+    providerId: string;
+    executionMode: 'deterministic_local' | 'ai_model' | 'degraded_deterministic';
+    fallbackUsed: boolean;
+    fallbackReason: string | null;
     extractedSignals: ExtractedProfileSignals;
     matchedOpportunities: EvaluatedScholarshipMatch[];
     missingProfilePromptFields: string[];
@@ -181,6 +186,8 @@ export class AnantaCoreOrchestrator {
       aiConsentGranted: req.aiConsentGranted,
       storedProfile,
       availableDocTypes,
+      activeOpportunityId: req.activeOpportunityId,
+      syncSubjectId: syncSubjectId ?? null,
       aiProvider: this.aiProvider,
       allowAiProvider:
         req.aiConsentGranted &&
@@ -206,23 +213,34 @@ export class AnantaCoreOrchestrator {
           reply: outcome.reply,
           geminiUsed: false,
           geminiModel: 'deterministic_only',
+          fallbackUsed: true,
+          fallbackReason: 'GEMINI_SERVICE_UNINITIALIZED',
         };
+
+    const geminiFailedDuringRequest =
+      Boolean(req.aiConsentGranted && this.options.geminiProvider?.isConfigured() && !geminiOut.geminiUsed);
+    const executionMode: 'deterministic_local' | 'ai_model' | 'degraded_deterministic' =
+      geminiOut.geminiUsed
+        ? 'ai_model'
+        : geminiFailedDuringRequest
+          ? 'degraded_deterministic'
+          : 'deterministic_local';
+    const resolvedProviderId = geminiOut.geminiUsed
+      ? `google_genai:${geminiOut.geminiModel}`
+      : 'deterministic_only';
 
     const durationMs = Math.max(0, Date.now() - startMs);
     await this.db.query(
       `INSERT INTO core_audit_events (
          trace_id, route, agent_name, provider_id, execution_mode,
          fallback_used, result_count, latency_ms
-       ) VALUES ($1, $2, 'autonomous_scholarship_agent', $3, $4, FALSE, $5, $6)`,
+       ) VALUES ($1, $2, 'autonomous_scholarship_agent', $3, $4, $5, $6, $7)`,
       [
         traceId,
         route,
-        geminiOut.geminiUsed
-          ? `google_genai:${geminiOut.geminiModel}`
-          : req.aiConsentGranted
-            ? this.aiProvider.providerId
-            : 'deterministic_only',
-        geminiOut.geminiUsed ? 'ai_model' : 'deterministic_local',
+        resolvedProviderId,
+        executionMode,
+        geminiOut.fallbackUsed,
         outcome.matchedOpportunities.length,
         durationMs,
       ],
@@ -235,6 +253,10 @@ export class AnantaCoreOrchestrator {
       reply: geminiOut.reply,
       geminiUsed: geminiOut.geminiUsed,
       geminiModel: geminiOut.geminiModel,
+      providerId: resolvedProviderId,
+      executionMode,
+      fallbackUsed: geminiOut.fallbackUsed,
+      fallbackReason: geminiOut.fallbackReason,
     };
   }
 }

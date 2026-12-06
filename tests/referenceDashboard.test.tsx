@@ -87,7 +87,7 @@ describe('Reference Dashboard Components & Visual Architecture', () => {
         onSearchChange={() => {}}
         onSearchSubmit={onSearchSubmit}
         geminiActive={true}
-        geminiModel="gemini-2.5-flash"
+        geminiModel="gemini-3.5-flash-lite"
         unreadCount={4}
         currentUser={null}
         studentName="Priya Sharma"

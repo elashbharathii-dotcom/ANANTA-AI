@@ -216,12 +216,8 @@ export function AppSidebar({
               Explore Now →
             </button>
           </div>
-          <div className="mt-2.5 h-[72px] w-full overflow-hidden">
-            <img
-              src="/images/card-heritage-university.jpg"
-              alt="Indian heritage university building"
-              className="h-full w-full object-cover object-center"
-            />
+          <div className="mt-2.5 flex h-[54px] w-full items-center justify-center rounded-xl bg-gradient-to-r from-[#E6F0FF] via-[#F2F7FF] to-[#E6F0FF] px-3 text-[10px] font-bold tracking-wide text-[#1455E8]">
+            Verified Central &amp; State Portals
           </div>
         </div>
 

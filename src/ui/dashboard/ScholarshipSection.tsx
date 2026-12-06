@@ -46,45 +46,30 @@ function selectFeaturedOpportunities(assessments: OpportunityAssessment[]): Oppo
   return picked.slice(0, 4);
 }
 
-function resolveCardVisual(assessment: OpportunityAssessment, index: number): {
-  imageSrc: string;
+function resolveCardBadge(assessment: OpportunityAssessment): {
   badgeLabel: string;
-  badgeTone: 'green' | 'blue' | 'purple' | 'teal';
+  badgeTone: 'green' | 'blue' | 'purple' | 'teal' | 'amber';
 } {
   const opp = assessment.opportunity;
-  const isClosingSoon = assessment.statusLabel === 'Closing soon';
-  if (opp.category === 'agricultural_scheme' || /kisan|agri/i.test(opp.title)) {
-    return {
-      imageSrc: '/images/exp-agriculture.jpg',
-      badgeLabel: isClosingSoon ? 'Closing Soon' : 'Open',
-      badgeTone: 'teal',
-    };
+  if (opp.verificationStatus === 'expired' || opp.applicationStatus === 'expired' || opp.applicationStatus === 'closed') {
+    return { badgeLabel: 'Closed / Expired', badgeTone: 'amber' };
   }
-  if (/pragati|girl|woman|women|pudhumai/i.test(opp.title)) {
-    return {
-      imageSrc: '/images/card-girl-student.jpg',
-      badgeLabel: 'Open',
-      badgeTone: 'blue',
-    };
+  if (opp.verificationStatus !== 'officially_verified') {
+    return { badgeLabel: 'Verification pending', badgeTone: 'amber' };
   }
-  if (/ugc|net|phd|doctoral|fellowship|postgraduate|graduate/i.test(opp.title)) {
-    return {
-      imageSrc: '/images/card-graduation.jpg',
-      badgeLabel: 'Open',
-      badgeTone: 'purple',
-    };
+  if (assessment.statusLabel === 'Closing soon' || opp.applicationStatus === 'closing_soon') {
+    return { badgeLabel: 'Closing Soon', badgeTone: 'teal' };
   }
-  const fallbacks = [
-    '/images/card-heritage-university.jpg',
-    '/images/exp-education.jpg',
-    '/images/card-graduation.jpg',
-    '/images/hero-campus.jpg',
-  ];
-  return {
-    imageSrc: fallbacks[index % fallbacks.length]!,
-    badgeLabel: isClosingSoon ? 'Closing Soon' : 'Open',
-    badgeTone: index === 0 ? 'green' : 'blue',
-  };
+  if (opp.isRolling || opp.applicationStatus === 'rolling') {
+    return { badgeLabel: 'Rolling Cycle', badgeTone: 'blue' };
+  }
+  if (opp.applicationStatus === 'open' || (opp.deadlineAt !== null && opp.deadlineAt > Date.now())) {
+    return { badgeLabel: 'Open', badgeTone: 'green' };
+  }
+  if (opp.applicationStatus === 'upcoming') {
+    return { badgeLabel: 'Upcoming', badgeTone: 'purple' };
+  }
+  return { badgeLabel: 'Verify Official Portal', badgeTone: 'blue' };
 }
 
 export function ScholarshipSection({
@@ -128,13 +113,12 @@ export function ScholarshipSection({
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-          {featured.map((item, idx) => {
-            const visual = resolveCardVisual(item, idx);
+          {featured.map((item) => {
+            const visual = resolveCardBadge(item);
             return (
               <ScholarshipCard
                 key={item.opportunity.id}
                 opportunity={item.opportunity}
-                imageSrc={visual.imageSrc}
                 badgeLabel={visual.badgeLabel}
                 badgeTone={visual.badgeTone}
                 onViewDetails={onOpenDetail}

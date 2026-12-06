@@ -269,6 +269,7 @@ export async function recordManualOfficialReceipt(
     opportunity: Opportunity;
     receiptReference: string;
     cycleLabel?: string;
+    submittedAtIso?: string;
   },
   targetDb: AnantaDatabase = db,
 ): Promise<ApplicationSubmissionRecord> {
@@ -281,6 +282,8 @@ export async function recordManualOfficialReceipt(
   if (receipt.length < 3) {
     throw new Error('Please enter the valid official acknowledgement / receipt number from the portal.');
   }
+  const parsedSubMs = input.submittedAtIso ? Date.parse(input.submittedAtIso) : NaN;
+  const submittedMs = Number.isFinite(parsedSubMs) ? parsedSubMs : Date.now();
   const now = Date.now();
   const cycleLabel = input.cycleLabel ?? 'Current Cycle';
   const portalName = input.opportunity.applicationSchema?.portalName ?? input.opportunity.provider;
@@ -319,7 +322,7 @@ export async function recordManualOfficialReceipt(
     applicationId: serverAppId,
     schemeId,
     receiptReference: receipt,
-    submittedAt: now,
+    submittedAt: submittedMs,
     portalName,
     portalStatus: 'submitted',
     verificationStatus: input.opportunity.verificationStatus,

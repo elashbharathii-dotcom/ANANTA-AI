@@ -140,11 +140,11 @@ ANANTA AI bridges discovery to confirmed submission via:
 
 ## Screenshots
 
-| Campus & Opportunity Discovery Artwork | Glassmorphism AI Assistant Asset | Institutional Heritage Card Asset |
+| Campus & Opportunity Discovery Artwork | Glassmorphism AI Assistant Asset | Brand & Institutional Portal Header |
 | :---: | :---: | :---: |
-| <img src="public/images/hero-student-campus.jpg" alt="ANANTA AI Campus Hero Visual" width="280" /> | <img src="public/images/ai-assistant-robot.jpg" alt="ANANTA AI Assistant Robot" width="280" /> | <img src="public/images/card-heritage-university.jpg" alt="Scholarship Institutional Card Visual" width="280" /> |
+| <img src="public/images/hero-student-campus.jpg" alt="ANANTA AI Campus Hero Visual" width="280" /> | <img src="public/images/ai-assistant-robot.jpg" alt="ANANTA AI Assistant Robot" width="280" /> | <img src="docs/branding/ananta-banner.svg" alt="ANANTA AI Architecture & Brand Banner" width="280" /> |
 
-> **Honest Visual QA Note**: Application screens are rendered across 13 verified views in `src/App.tsx` and validated through `22` Vitest + React Testing Library UI suites (`45/45` passing). Live headless Chrome screenshot capture requires starting Chrome with `--remote-debugging-port` enabled (`DevToolsActivePort`), which can be run locally via `npm run dev:all`.
+> **Honest Visual QA Note**: Application screens are rendered across 13 verified views in `src/App.tsx` and validated through `25` Vitest + React Testing Library UI suites (`51/51` passing). Live headless Chrome screenshot capture requires starting Chrome with `--remote-debugging-port` enabled (`DevToolsActivePort`), which can be run locally via `npm run dev:all`.
 
 ---
 
@@ -167,7 +167,7 @@ ANANTA AI bridges discovery to confirmed submission via:
 - **Frontend**: React 19, TypeScript 5.7, Vite 6.1, Tailwind CSS v4, Lucide Icons, Dexie 4 (IndexedDB) + Web Crypto + OPFS Worker
 - **Backend**: Node.js 22 LTS, Fastify 5, Zod 3, `@fastify/helmet`, `@fastify/cors`, `@fastify/rate-limit`, `pg`, `@electric-sql/pglite`, `pg-boss`
 - **Database & Auth**: Supabase PostgreSQL 15/16+, Supabase Auth (Google OAuth 2.0 + JWT), Supabase Private Storage
-- **AI Engine**: Google Gemini (`@google/genai`, `gemini-2.5-flash`) with centralized guardrail & fallback orchestration
+- **AI Engine**: Google Gemini (`@google/genai`, `gemini-3.5-flash-lite`, plus Live API `gemini-3.8-live` on `v1beta`) with centralized guardrail & fallback orchestration
 - **Testing & QA**: Vitest 3, React Testing Library, `jsdom`, `fake-indexeddb`, Fastify `app.inject()` integration suite
 
 ---
@@ -179,7 +179,7 @@ ANANTA AI employs a layered, security-first full-stack architecture:
 2. **Client Vault & Resilience (`src/vault/`)**: Local-first encrypted Dexie store + OPFS file worker paired seamlessly with server synchronization.
 3. **API Gateway (`server/src/app.ts`)**: Fastify API enforcing Helmet security headers, strict CORS origin checks, tiered rate limiting, bearer/Supabase JWT verification, `Cache-Control` policies, and structured error envelopes.
 4. **Intelligence & Workflow Layer (`server/src/engine/`, `server/src/gemini/`, `server/src/execution/`)**: Deterministic rule evaluator, 8 Gemini agents, sandbox/official portal execution adapters, and timezone-aware notification scheduler.
-5. **Persistence Layer (`server/migrations/001–027`)**: PostgreSQL / PGlite schema with 100% RLS coverage across all 47 `public` tables, audit history tables, and checksum-verified backup CLI.
+5. **Persistence Layer (`server/migrations/001–029`)**: PostgreSQL / PGlite schema with 100% RLS coverage across all 47 `public` tables, audit history tables, and checksum-verified backup CLI.
 
 ---
 
@@ -203,7 +203,7 @@ flowchart TB
     Auth <--> SupabaseAuth["Supabase Auth (Google OAuth 2.0)"]
     VaultSvc <--> Storage["Supabase Private Bucket (public=false)"]
     GeminiHub <--> GoogleGemini["Google Gemini 2.5 Flash API"]
-    BackendCore <--> DB[("Supabase PostgreSQL 15/16+ (47 RLS Tables, 27 Migrations)")]
+    BackendCore <--> DB[("Supabase PostgreSQL 15/16+ (47 RLS Tables, 29 Migrations)")]
     Notif --> Jobs["pg-boss / Scheduled Maintenance Sweeper"]
 ```
 
@@ -252,7 +252,7 @@ flowchart LR
     DBRead --> Engine["Deterministic Rules Verdict"]
     Engine -->|"Read-only Truth"| Provider["Unified GeminiProvider (@google/genai)"]
     Query --> Provider
-    Provider -->|"Online + Valid Key"| LLM["gemini-2.5-flash"]
+    Provider -->|"Online + Valid Key"| LLM["gemini-3.5-flash-lite / gemini-3.8-live (v1beta)"]
     Provider -->|"Offline / Fallback"| DetFallback["Grounded Deterministic Guidance"]
     LLM --> Audit["gemini_agent_audit_logs (Latency, Model, Consent)"]
     DetFallback --> Audit
@@ -288,13 +288,13 @@ ANANTA-AI/
 │   └── images/                  # UI photography and card illustrations
 ├── scripts/                     # Dev orchestration (dev-all.mjs)
 ├── server/
-│   ├── migrations/              # 27 sequential idempotent SQL migrations (001–027)
+│   ├── migrations/              # 29 sequential idempotent SQL migrations (001–029)
 │   ├── src/                     # Fastify API, auth, eligibility, Gemini, vault, jobs
-│   ├── tests/                   # 25 backend Vitest suites (82 test cases)
+│   ├── tests/                   # 27 backend Vitest suites (87 test cases)
 │   ├── Dockerfile               # Production container build
 │   └── .env.example
 ├── src/                         # React 19 frontend, encrypted vault, dashboard UI
-├── tests/                       # 22 frontend Vitest suites (45 test cases)
+├── tests/                       # 25 frontend Vitest suites (51 test cases)
 ├── render.yaml                  # Backend hosting blueprint
 ├── vercel.json                  # Frontend SPA hosting + HSTS security headers
 ├── CHANGELOG.md
@@ -355,7 +355,7 @@ See [`.env.example`](./.env.example) and [`server/.env.example`](./server/.env.e
 | `AUTH_SECRET` | Backend | **Yes** | `>= 32`-char secret signing local JWTs & signed vault URLs |
 | `ADMIN_API_TOKEN` | Backend | **Yes** | `>= 32`-char bearer secret protecting Admin & Reverify APIs |
 | `CORS_ORIGIN` | Backend | **Yes** | Exact allowed HTTPS frontend origin(s) |
-| `GEMINI_API_KEY` | Backend | **Yes** | Google Gemini API key (`GEMINI_MODEL=gemini-2.5-flash`) |
+| `GEMINI_API_KEY` | Backend | **Yes** | Google Gemini API key (`GEMINI_MODEL=gemini-3.5-flash-lite`, `GEMINI_LIVE_MODEL=gemini-3.8-live`) |
 | `GOOGLE_CLIENT_ID` / `SECRET` / `REDIRECT_URI` | Backend | **Yes** | Google OAuth 2.0 credentials & authorized callback URI |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_FROM` | Backend | Optional | Email digest relay (In-App & Push remain active if omitted) |
 | `VITE_API_BASE_URL` | Frontend | Production | Deployed HTTPS API origin for Vite production build |
@@ -435,19 +435,19 @@ npm run build
 
 ## Test Coverage
 
-Observed results from latest verification run (`task-4913`):
+Observed results from latest verification suite:
 - **Frontend TypeScript (`tsc --noEmit`)**: `0` errors (`exit 0`)
 - **Backend TypeScript (`server/tsc --noEmit`)**: `0` errors (`exit 0`)
-- **Frontend Test Suite (`npm test`)**: **`22 passed (22)`** files, **`45 passed (45)`** tests
-- **Backend Test Suite (`npm --prefix server test`)**: **`25 passed (25)`** files, **`80 passed | 2 skipped (82)`** tests *(2 tests requiring live external `GEMINI_API_KEY` / remote `DATABASE_URL` skip automatically when offline/unset)*
-- **Production Bundle (`npm run build`)**: Clean build in `9.00s` (`dist/index.html`, CSS `83.43 kB`, JS `988.41 kB` / `262.74 kB` gzipped)
+- **Frontend Test Suite (`npm test`)**: **`25 passed (25)`** files, **`51 passed (51)`** tests
+- **Backend Test Suite (`npm --prefix server test`)**: **`27 passed (27)`** files, **`85 passed | 2 skipped (87)`** tests *(2 tests requiring live external `GEMINI_API_KEY` / remote `DATABASE_URL` skip automatically when offline/unset)*
+- **Production Bundle (`npm run build`)**: Clean `dist/` production bundle built cleanly (`exit 0`)
 
 ---
 
 ## Performance Benchmarks
 
 Observed metrics in local environment (never extrapolated):
-- **Database Health Probe Latency (`pglite` embedded)**: `~49.7 ms – 64.2 ms` (`migrationsApplied: 27`, `indexes: 131`)
+- **Database Health Probe Latency (`pglite` embedded)**: `~49.7 ms – 64.2 ms` (`migrationsApplied: 29`, `indexes: 131`)
 - **API Caching**: `Cache-Control: public, max-age=60, stale-while-revalidate=120` on public catalog/stats endpoints; `no-store, private` strictly enforced on sensitive endpoints.
 - **Pagination**: `12` scholarship cards per page in UI discovery (`offset` / `limit` enforced on backend).
 
@@ -499,7 +499,7 @@ See [`docs/ROADMAP.md`](./docs/ROADMAP.md) for post-hackathon milestones includi
 - **M1 (v1.0.0 Stages 1–3)**: Supabase Schema (`001–021`), Google OAuth 2.0, 6-Step Onboarding & Reference UI
 - **M2 (v1.0.0 Stages 4–6)**: `538` National Opportunities (`35` States/UTs), 12-Rule Eligibility Engine, 8 Gemini Agents
 - **M3 (v1.0.0 Stages 7–9)**: Zero-Trust Document Vault, 8-Step Application & Evidence Workflow, 9-Alert Continuity Engine
-- **M4 (v1.0.0 Stage 10)**: Production Hardening (`027`), SHA-256 Backup CLI, CI/CD Workflows & Hackathon Launch Package
+- **M4 (v1.0.0 Stage 10 / ANANTA AI 3.0–4.0)**: Production Hardening, Official Visuals & Real Application Engine (`027–029`), SHA-256 Backup CLI, Official Institutional UI Visuals, 9-Status Confirmation-Guarded Tracker, and 5-Intent NL Assistant
 
 ---
 

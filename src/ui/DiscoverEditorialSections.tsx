@@ -3,6 +3,8 @@ import {
   ArrowRight,
   Award,
   Bot,
+  Briefcase,
+  Building2,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -13,6 +15,7 @@ import {
   Layers,
   ShieldCheck,
   Sparkles,
+  Sprout,
 } from 'lucide-react';
 import type {
   AttributeValue,
@@ -54,19 +57,8 @@ export function DiscoverHeroAndStatsSection({
     <div className="space-y-0">
       <section
         aria-labelledby="discover-hero-heading"
-        className="relative overflow-hidden rounded-[24px] border border-white/25 bg-[#081936] shadow-[var(--shadow-drawer)]"
+        className="relative overflow-hidden rounded-[24px] border border-white/25 bg-gradient-to-br from-[#06142E] via-[#0B2A6B] to-[#1455E8] shadow-[var(--shadow-drawer)]"
       >
-        {/* Full-bleed unwashed vibrant campus photography */}
-        <img
-          src="/images/hero-campus.jpg"
-          alt="Indian college students studying and collaborating on a sunny campus"
-          className="absolute inset-0 h-full w-full object-cover object-center"
-        />
-        {/* Restrained directional scrim ONLY under left hero copy so right campus photo stays vivid */}
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 bg-gradient-to-r from-[#06142E]/88 via-[#0A2045]/58 to-transparent"
-        />
 
         <div className="relative z-10 grid items-center gap-8 px-6 py-10 sm:px-10 sm:py-14 lg:grid-cols-12 lg:px-12 lg:py-16">
           {/* Left Hero Story */}
@@ -252,40 +244,40 @@ const EXPERIENCE_PILLARS: Array<{
   id: string;
   title: string;
   description: string;
-  image: string;
-  alt: string;
+  badge: string;
+  icon: typeof GraduationCap;
   filterCategory: OpportunityCategory;
 }> = [
   {
     id: 'exp-edu',
     title: 'Education & Scholarships',
     description: 'Find scholarships, fellowships and educational financial assistance.',
-    image: '/images/exp-education.jpg',
-    alt: 'Indian students studying in a sunlit modern university library',
+    badge: 'NSP • AICTE • UGC',
+    icon: GraduationCap,
     filterCategory: 'scholarship',
   },
   {
     id: 'exp-career',
     title: 'Career & Employment',
     description: 'Discover jobs, internships and apprenticeship programmes.',
-    image: '/images/exp-career.svg',
-    alt: 'Technology innovation and engineering career workspace',
+    badge: 'NCS • AICTE Internships',
+    icon: Briefcase,
     filterCategory: 'internship',
   },
   {
     id: 'exp-biz',
     title: 'Business & Entrepreneurship',
     description: 'Find startup support, government grants and business assistance.',
-    image: '/images/exp-entrepreneurship.svg',
-    alt: 'Startup entrepreneurship and MSME studio workspace',
+    badge: 'Startup India • MSME',
+    icon: Building2,
     filterCategory: 'entrepreneurship',
   },
   {
     id: 'exp-agri',
     title: 'Agriculture & Welfare',
     description: 'Explore agricultural support and relevant government welfare schemes.',
-    image: '/images/exp-agriculture.jpg',
-    alt: 'Indian farmer inspecting crops with modern drip irrigation lines',
+    badge: 'PM-KISAN • State Welfare',
+    icon: Sprout,
     filterCategory: 'agricultural_scheme',
   },
 ];
@@ -428,36 +420,40 @@ export function ExperiencesAndFiveStepPlannerBand({
         </div>
 
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {EXPERIENCE_PILLARS.map((card) => (
-            <article
-              key={card.id}
-              className="group flex flex-col justify-between overflow-hidden rounded-2xl border border-white/20 bg-white/10 p-3.5 text-white shadow-lg backdrop-blur-md transition-all hover:border-white/35 hover:bg-white/15"
-            >
-              <div>
-                <div className="relative h-28 overflow-hidden rounded-xl border border-white/15">
-                  <img
-                    src={card.image}
-                    alt={card.alt}
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                  />
-                </div>
-                <h3 className="mt-3 text-sm font-semibold text-white">
-                  {card.title}
-                </h3>
-                <p className="mt-1 text-xs leading-relaxed text-slate-200">
-                  {card.description}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onExploreCategory(card.filterCategory)}
-                className="mt-3 inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[#5EEAD4] hover:text-white"
+          {EXPERIENCE_PILLARS.map((card) => {
+            const TrackIcon = card.icon;
+            return (
+              <article
+                key={card.id}
+                className="group flex flex-col justify-between overflow-hidden rounded-2xl border border-white/20 bg-white/10 p-4 text-white shadow-lg backdrop-blur-md transition-all hover:border-white/35 hover:bg-white/15"
               >
-                Explore
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </article>
-          ))}
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 text-[#5EEAD4]">
+                      <TrackIcon className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <span className="rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold text-slate-100">
+                      {card.badge}
+                    </span>
+                  </div>
+                  <h3 className="mt-3 text-sm font-semibold text-white">
+                    {card.title}
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-200">
+                    {card.description}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onExploreCategory(card.filterCategory)}
+                  className="mt-3 inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[#5EEAD4] hover:text-white"
+                >
+                  Explore
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </article>
+            );
+          })}
         </div>
       </section>
 

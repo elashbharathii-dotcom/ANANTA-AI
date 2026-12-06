@@ -31,6 +31,7 @@ import {
   stopSpeaking,
 } from './VoiceAndSpeech';
 import { Button } from './primitives/Button';
+import { OfficialOrganizationVisual } from './primitives/OfficialOrganizationVisual';
 import { StatusBadge } from './primitives/StatusBadge';
 
 interface OpportunityDetailPageProps {
@@ -233,36 +234,77 @@ export function OpportunityDetailPage({
       </div>
 
       {/* Hero Summary Card */}
-      <section className="glass-strip rounded-2xl p-5 sm:p-6">
+      <section className="glass-strip space-y-4 rounded-2xl p-5 sm:p-6">
+        <div className="overflow-hidden rounded-xl border border-[var(--color-border)]">
+          <OfficialOrganizationVisual opportunity={opportunity} heightClass="h-28" />
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge
             tone={
               opportunity.verificationStatus === 'officially_verified'
                 ? 'success'
-                : 'neutral'
+                : opportunity.verificationStatus === 'awaiting_verification'
+                  ? 'warning'
+                  : opportunity.verificationStatus === 'expired'
+                    ? 'danger'
+                    : 'neutral'
             }
           >
             {opportunity.verificationStatus === 'officially_verified'
               ? dict.officiallyVerifiedLabel
-              : dict.sampleFixtureLabel}
+              : opportunity.verificationStatus === 'awaiting_verification'
+                ? 'Verification pending'
+                : opportunity.verificationStatus === 'expired'
+                  ? 'Expired Cycle'
+                  : dict.sampleFixtureLabel}
           </StatusBadge>
+          {opportunity.dataFreshnessStatus && (
+            <StatusBadge
+              tone={
+                opportunity.dataFreshnessStatus === 'live'
+                  ? 'success'
+                  : opportunity.dataFreshnessStatus === 'cached'
+                    ? 'accent'
+                    : opportunity.dataFreshnessStatus === 'expired'
+                      ? 'danger'
+                      : 'warning'
+              }
+            >
+              {opportunity.dataFreshnessStatus === 'live'
+                ? 'Live Check'
+                : opportunity.dataFreshnessStatus === 'cached'
+                  ? 'Cached Catalog'
+                  : opportunity.dataFreshnessStatus === 'expired'
+                    ? 'Expired Record'
+                    : 'Unverified Record'}
+            </StatusBadge>
+          )}
+          {opportunity.lastVerifiedAt && (
+            <span className="text-xs text-[var(--color-fg-muted)]">
+              Last verified: {new Date(opportunity.lastVerifiedAt).toLocaleDateString('en-IN')}
+            </span>
+          )}
           <StatusBadge tone="accent">
             {dict.categoryLabels[opportunity.category] ?? opportunity.category}
           </StatusBadge>
           <StatusBadge
             tone={
-              eligibility.status === 'eligible'
-                ? 'success'
-                : eligibility.status === 'possibly_eligible'
-                  ? 'warning'
-                  : 'danger'
+              opportunity.verificationStatus === 'awaiting_verification'
+                ? 'warning'
+                : eligibility.status === 'eligible'
+                  ? 'success'
+                  : eligibility.status === 'possibly_eligible'
+                    ? 'warning'
+                    : 'danger'
             }
           >
-            {eligibility.status === 'eligible'
-              ? 'Eligible'
-              : eligibility.status === 'not_eligible'
-                ? 'Not Eligible'
-                : dict.moreInfoNeeded}
+            {opportunity.verificationStatus === 'awaiting_verification'
+              ? 'Eligibility cannot be verified'
+              : eligibility.status === 'eligible'
+                ? 'Eligible'
+                : eligibility.status === 'not_eligible'
+                  ? 'Not Eligible'
+                  : dict.moreInfoNeeded}
           </StatusBadge>
         </div>
 
@@ -316,10 +358,23 @@ export function OpportunityDetailPage({
               rel="noreferrer"
               className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-4 py-2 text-sm font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-subtle)]"
             >
-              {dict.officialApplicationLink}
+              Official Source Website
               <ExternalLink className="h-4 w-4" aria-hidden="true" />
             </a>
           )}
+          {opportunity.applicationUrl &&
+            opportunity.applicationUrl !== opportunity.sourceUrl &&
+            isSafeHttpUrl(opportunity.applicationUrl) && (
+              <a
+                href={opportunity.applicationUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-4 py-2 text-sm font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-subtle)]"
+              >
+                {dict.officialApplicationLink}
+                <ExternalLink className="h-4 w-4" aria-hidden="true" />
+              </a>
+            )}
         </div>
       </section>
 
@@ -489,7 +544,7 @@ export function OpportunityDetailPage({
                       setGeminiExplanation(res.explanation);
                       setGeminiExplainNote(
                         res.geminiUsed
-                          ? `Plain-language explanation via Gemini (${res.geminiModel ?? 'gemini-2.5-flash'}) — deterministic status preserved.`
+                          ? `Plain-language explanation via Gemini (${res.geminiModel ?? 'gemini-3.5-flash-lite'}) — deterministic status preserved.`
                           : 'Deterministic rule-engine explanation (official source verified).',
                       );
                     }
@@ -660,7 +715,10 @@ export function OpportunityDetailPage({
           <div>
             <dt className="text-[var(--color-fg-muted)]">Provider &amp; Provenance</dt>
             <dd className="mt-0.5 text-[var(--color-fg)]">
-              {opportunity.provider} ({opportunity.provenance?.sourceType ?? 'dev_fixture'})
+              {opportunity.provider} (
+              {opportunity.provenance?.sourceType ??
+                (opportunity.isSampleFixture ? 'sample_fixture' : 'official_catalog')}
+              )
             </dd>
           </div>
           <div>

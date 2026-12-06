@@ -169,6 +169,8 @@ export const DocumentTypeSchema = z.enum([
   'identity_proof',
   'income_certificate',
   'caste_certificate',
+  'caste_or_category_certificate',
+  'enrollment_proof',
   'academic_transcript',
   'disability_certificate',
   'domicile_certificate',
@@ -281,6 +283,9 @@ export const OpportunitySchema = z.object({
   scholarshipSubCategory: z.string().nullable().optional(),
   dataCompletenessScore: z.number().min(0).max(100).optional(),
   applicationUrl: z.string().url().optional(),
+  officialLogoUrl: z.string().url().nullable().optional(),
+  officialSchemeImageUrl: z.string().url().nullable().optional(),
+  dataFreshnessStatus: z.enum(['live', 'cached', 'expired', 'unverified']).optional(),
   publishedAt: z.number().int().nonnegative().nullable().optional(),
   integrationMode: z.enum(['official_api', 'authorised_portal', 'guided_portal']).optional(),
   applicationSchema: z

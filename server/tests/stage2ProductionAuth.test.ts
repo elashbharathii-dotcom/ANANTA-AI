@@ -289,4 +289,50 @@ describe('Stage 2 — Production Google Auth, Roles, Redirect Validation, Global
     const bad = await authSvc.verifyToken('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.tampered_sig');
     expect(bad).toBeNull();
   });
+
+  it('enforces Bearer session authentication on owned endpoints when REQUIRE_SESSION_AUTH=true', async () => {
+    const env = loadEnv();
+    const strictApp = await createServerApp({
+      db,
+      env: {
+        ...env,
+        NODE_ENV: 'test',
+        REQUIRE_SESSION_AUTH: 'true',
+        ADMIN_API_TOKEN: ADMIN_TOKEN,
+        CORS_ORIGIN: 'http://localhost:5173',
+      },
+      supabaseAuthClient: null,
+      logger: false,
+    });
+    try {
+      const headerOnlyRes = await strictApp.inject({
+        method: 'GET',
+        url: '/api/v1/applications',
+        headers: { 'x-sync-subject-id': '11111111-1111-4111-8111-111111111111' },
+      });
+      expect(headerOnlyRes.statusCode).toBe(401);
+      expect(headerOnlyRes.json().error).toBe('SESSION_AUTH_REQUIRED');
+
+      const regRes = await strictApp.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: {
+          email: 'strict.auth.student@ananta-test.in',
+          password: 'StrongPassword#2026',
+          displayName: 'Strict Auth Student',
+        },
+      });
+      expect(regRes.statusCode).toBe(201);
+      const token = (regRes.json() as { token: string }).token;
+
+      const authedRes = await strictApp.inject({
+        method: 'GET',
+        url: '/api/v1/applications',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(authedRes.statusCode).toBe(200);
+    } finally {
+      await strictApp.close();
+    }
+  });
 });

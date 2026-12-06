@@ -16,19 +16,20 @@ const EnvSchema = z.object({
   DB_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
   ADMIN_API_TOKEN: z.string().default(''),
   AUTH_SECRET: z.string().default(''),
+  REQUIRE_SESSION_AUTH: z.enum(['auto', 'true', 'false']).default('auto'),
   DATA_GOV_IN_API_KEY: z.string().default(''),
   DATA_GOV_IN_RESOURCE_IDS: z.string().default(''),
   API_SETU_CLIENT_ID: z.string().default(''),
   API_SETU_API_KEY: z.string().default(''),
-  AI_PROVIDER_MODE: z.enum(['deterministic', 'openai_compatible']).default('deterministic'),
+  AI_PROVIDER_MODE: z.enum(['auto', 'gemini', 'deterministic', 'openai_compatible']).default('auto'),
   AI_OPENAI_COMPAT_BASE_URL: z.string().default(''),
   AI_OPENAI_COMPAT_API_KEY: z.string().default(''),
   AI_OPENAI_COMPAT_MODEL: z.string().default(''),
   AI_TIMEOUT_MS: z.coerce.number().int().min(500).max(15000).default(3500),
   GEMINI_API_KEY: z.string().default(''),
-  GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
+  GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
   GEMINI_API_BASE_URL: z.string().optional().default(''),
-  GEMINI_LIVE_MODEL: z.string().default('gemini-live-2.5-flash-native-audio'),
+  GEMINI_LIVE_MODEL: z.string().default('gemini-3.8-live'),
   GEMINI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(20000),
   GOOGLE_CLIENT_ID: z.string().optional().default(''),
   GOOGLE_CLIENT_SECRET: z.string().optional().default(''),
@@ -82,7 +83,12 @@ export function isSupabaseConfigured(env: AppEnv): boolean {
   return hasSdkCreds || hasPgSupabaseUrl;
 }
 
-const GEMINI_PLACEHOLDER_VALUES = new Set(['your-gemini-api-key', 'change-me', 'replace-me']);
+const GEMINI_PLACEHOLDER_VALUES = new Set([
+  'your-gemini-api-key',
+  'your_gemini_api_key',
+  'change-me',
+  'replace-me',
+]);
 
 export interface GeminiEnvValidation {
   valid: boolean;
@@ -96,7 +102,8 @@ export interface GeminiEnvValidation {
  * Validates server-side Gemini configuration without ever echoing credential characters.
  */
 export function validateGeminiEnv(
-  env: Pick<AppEnv, 'GEMINI_API_KEY' | 'GEMINI_MODEL' | 'GEMINI_API_BASE_URL'>,
+  env: Pick<AppEnv, 'GEMINI_API_KEY' | 'GEMINI_MODEL' | 'GEMINI_API_BASE_URL'> &
+    Partial<Pick<AppEnv, 'GEMINI_LIVE_MODEL'>>,
 ): GeminiEnvValidation {
   const missing: string[] = [];
   const invalid: string[] = [];
@@ -109,6 +116,13 @@ export function validateGeminiEnv(
   const model = (env.GEMINI_MODEL ?? '').trim();
   if (!model || !/^[a-z0-9][a-z0-9._-]{2,64}$/i.test(model)) {
     invalid.push('GEMINI_MODEL');
+  }
+
+  if (env.GEMINI_LIVE_MODEL !== undefined) {
+    const liveModel = env.GEMINI_LIVE_MODEL.trim();
+    if (!liveModel || !/^[a-z0-9][a-z0-9._-]{2,64}$/i.test(liveModel)) {
+      invalid.push('GEMINI_LIVE_MODEL');
+    }
   }
 
   const baseUrl = (env.GEMINI_API_BASE_URL ?? '').trim();

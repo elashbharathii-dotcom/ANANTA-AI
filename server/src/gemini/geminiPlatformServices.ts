@@ -10,6 +10,7 @@ import {
   evaluateOpportunityEligibility,
   type MissingDocumentDetail,
   type OfficialDecisionSource,
+  type Stage5EligibilityStatus,
 } from '../engine/eligibilityEngine.js';
 import { EligibilityAssessmentRepository } from '../repositories/eligibilityRepository.js';
 import { scrubSensitiveIdentifiers } from '../repositories/notificationAndChatRepository.js';
@@ -86,12 +87,25 @@ export class GeminiChatService {
     reply: string;
     geminiUsed: boolean;
     geminiModel: string;
+    fallbackUsed: boolean;
+    fallbackReason: string | null;
   }> {
-    if (!input.aiConsentGranted || !this.provider.isConfigured()) {
+    if (!input.aiConsentGranted) {
       return {
         reply: input.deterministicReply,
         geminiUsed: false,
         geminiModel: this.provider.model,
+        fallbackUsed: true,
+        fallbackReason: 'AI_CONSENT_NOT_GRANTED',
+      };
+    }
+    if (!this.provider.isConfigured()) {
+      return {
+        reply: input.deterministicReply,
+        geminiUsed: false,
+        geminiModel: this.provider.model,
+        fallbackUsed: true,
+        fallbackReason: 'API_KEY_MISSING: GEMINI_API_KEY is not configured.',
       };
     }
 
@@ -132,6 +146,8 @@ export class GeminiChatService {
         reply: input.deterministicReply,
         geminiUsed: false,
         geminiModel: this.provider.model,
+        fallbackUsed: true,
+        fallbackReason: res.error ?? 'GEMINI_EMPTY_RESPONSE',
       };
     }
 
@@ -139,6 +155,8 @@ export class GeminiChatService {
       reply: res.text,
       geminiUsed: true,
       geminiModel: res.model,
+      fallbackUsed: false,
+      fallbackReason: null,
     };
   }
 }
@@ -288,6 +306,8 @@ export class GeminiScholarshipResearchAgent {
   }): Promise<{
     geminiUsed: boolean;
     geminiModel: string;
+    fallbackUsed: boolean;
+    fallbackReason: string | null;
     summary: string;
     toolCallsExecuted: string[];
   }> {
@@ -303,6 +323,10 @@ export class GeminiScholarshipResearchAgent {
       return {
         geminiUsed: false,
         geminiModel: this.provider.model,
+        fallbackUsed: true,
+        fallbackReason: !input.aiConsentGranted
+          ? 'AI_CONSENT_NOT_GRANTED'
+          : 'API_KEY_MISSING: GEMINI_API_KEY is not configured.',
         summary: `Found ${count} verified scholarship record(s) matching "${scrubbed}" deterministically. Configure GEMINI_API_KEY in server/.env for deeper Gemini research synthesis.`,
         toolCallsExecuted: ['searchScholarships'],
       };
@@ -338,7 +362,9 @@ export class GeminiScholarshipResearchAgent {
     return {
       geminiUsed: out.usedGemini,
       geminiModel: this.provider.model,
-      summary: out.answer || 'Verified tool lookup completed cleanly.',
+      fallbackUsed: !out.usedGemini,
+      fallbackReason: out.usedGemini ? null : (out.error ?? 'GEMINI_RESEARCH_FALLBACK'),
+      summary: out.answer || 'Verified tool lookup completed cleanly (deterministic fallback).',
       toolCallsExecuted: out.toolCallsExecuted,
     };
   }
@@ -371,7 +397,7 @@ export class GeminiEligibilityAgent {
   }): Promise<{
     opportunityId: string;
     title: string;
-    status: 'eligible' | 'possibly_eligible' | 'more_information_required' | 'not_eligible';
+    status: Stage5EligibilityStatus;
     label: string;
     whyQualifies: string;
     reasons: string[];
@@ -386,6 +412,8 @@ export class GeminiEligibilityAgent {
     explanation: string;
     geminiUsed: boolean;
     geminiModel: string;
+    fallbackUsed: boolean;
+    fallbackReason: string | null;
   } | null> {
     const detail = await this.oppRepo.getOpportunityDetail(input.opportunityId);
     if (!detail) return null;
@@ -411,6 +439,11 @@ export class GeminiEligibilityAgent {
 
     let finalExplanation = deterministicExplanation;
     let geminiUsed = false;
+    let fallbackReason: string | null = !input.aiConsentGranted
+      ? 'AI_CONSENT_NOT_GRANTED'
+      : !this.provider.isConfigured()
+        ? 'API_KEY_MISSING: GEMINI_API_KEY is not configured.'
+        : null;
 
     if (input.aiConsentGranted && this.provider.isConfigured()) {
       const aiOut = await this.provider.generateText({
@@ -438,6 +471,9 @@ export class GeminiEligibilityAgent {
       if (aiOut.usedGemini && aiOut.text) {
         finalExplanation = aiOut.text;
         geminiUsed = true;
+        fallbackReason = null;
+      } else {
+        fallbackReason = aiOut.error ?? 'GEMINI_EXPLANATION_FALLBACK';
       }
     }
 
@@ -467,6 +503,8 @@ export class GeminiEligibilityAgent {
       explanation: finalExplanation,
       geminiUsed,
       geminiModel: this.provider.model,
+      fallbackUsed: !geminiUsed,
+      fallbackReason,
     };
   }
 }

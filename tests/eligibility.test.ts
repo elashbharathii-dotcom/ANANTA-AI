@@ -160,4 +160,30 @@ describe('Deterministic Eligibility Engine', () => {
     expect(resExpired.status).toBe('possibly_eligible');
     expect(resExpired.missingFields).toContain('isRegisteredMsme');
   });
+
+  it('matches all-India ("IN") scholarships across every Indian state and handles IN-TS/IN-TG aliases', () => {
+    const simpleRule: EligibilityPredicate = {
+      type: 'rule',
+      id: 'undergrad_check',
+      field: 'educationLevel',
+      operator: 'eq',
+      value: 'undergraduate',
+      label: 'Undergraduate enrollment',
+    };
+
+    for (const region of ['IN-AS', 'IN-BR', 'IN-OR', 'IN-JK', 'IN-TG', 'IN-TS']) {
+      const profile = toProfileMap([
+        makeAttr('educationLevel', 'undergraduate'),
+        makeAttr('regionCode', region),
+      ]);
+      const res = evaluateEligibility(simpleRule, profile, 10_000, 'IN');
+      expect(res.status, `Region ${region} should match "IN" opportunity`).toBe('eligible');
+    }
+
+    const tgProfile = toProfileMap([
+      makeAttr('educationLevel', 'undergraduate'),
+      makeAttr('regionCode', 'IN-TS'),
+    ]);
+    expect(evaluateEligibility(simpleRule, tgProfile, 10_000, 'IN-TG').status).toBe('eligible');
+  });
 });

@@ -215,7 +215,7 @@ describe('Stage 5 — Eligibility Explainability, Reassessment & Match History U
         JSON.stringify({
           explanation: 'You qualify deterministically based on Tamil Nadu domicile and undergraduate engineering enrolment.',
           geminiUsed: true,
-          geminiModel: 'gemini-2.5-flash',
+          geminiModel: 'gemini-3.5-flash-lite',
           status: 'eligible',
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },

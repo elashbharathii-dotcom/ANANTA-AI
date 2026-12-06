@@ -22,6 +22,7 @@ import {
 } from '../agents/applicationExecutor';
 import {
   assistStage8ApplicationPreparation,
+  completeStage8StudentReview,
   recordStage8SubmissionEvidence,
   saveStage8ApplicationDraft,
 } from '../agents/remoteCatalogClient';
@@ -31,6 +32,7 @@ import type {
   ConsentAllowedAction,
   ConsentGrant,
   DocumentIndexRecord,
+  DocumentType,
   LocaleCode,
   Opportunity,
   ProfileAttribute,
@@ -59,6 +61,14 @@ interface ScholarshipApplicationModalProps {
   vaultKey: CryptoKey | null;
   locale: LocaleCode;
   presentationMode: 'simple' | 'detailed';
+  onQuickUploadDocument?: (input: {
+    title: string;
+    docType: DocumentType;
+    mimeType: string;
+    bytes: Uint8Array;
+    issuedAt: number | null;
+    expiresAt: number | null;
+  }) => Promise<void>;
   onClose: () => void;
   onSubmissionComplete?: () => void;
 }
@@ -99,6 +109,7 @@ export function ScholarshipApplicationModal({
   vaultKey,
   locale,
   presentationMode,
+  onQuickUploadDocument,
   onClose,
   onSubmissionComplete,
 }: ScholarshipApplicationModalProps) {
@@ -121,11 +132,19 @@ export function ScholarshipApplicationModal({
   const [busy, setBusy] = useState(false);
   const [personalStatement, setPersonalStatement] = useState('');
   const [applicationDescription, setApplicationDescription] = useState('');
+  const [scholarshipEssayDraft, setScholarshipEssayDraft] = useState('');
+  const [sopDraft, setSopDraft] = useState('');
+  const [financialNeedDraft, setFinancialNeedDraft] = useState('');
+  const [careerGoalsDraft, setCareerGoalsDraft] = useState('');
   const [missingInfoDetected, setMissingInfoDetected] = useState<string[]>([]);
   const [aiPrepLoading, setAiPrepLoading] = useState(false);
   const [aiPrepNotice, setAiPrepNotice] = useState<string | null>(null);
   const [remoteApplicationId, setRemoteApplicationId] = useState<string | null>(null);
   const [studentAccuracyChecked, setStudentAccuracyChecked] = useState(false);
+  const [studentPortalSubmittedConfirmed, setStudentPortalSubmittedConfirmed] = useState(false);
+  const [submissionDateInput, setSubmissionDateInput] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
 
   const activeConsent =
     opportunity &&
@@ -146,8 +165,14 @@ export function ScholarshipApplicationModal({
     setAcceptedDeclarations(false);
     setFinalConfirmChecked(false);
     setStudentAccuracyChecked(false);
+    setStudentPortalSubmittedConfirmed(false);
+    setSubmissionDateInput(new Date().toISOString().slice(0, 10));
     setPersonalStatement('');
     setApplicationDescription('');
+    setScholarshipEssayDraft('');
+    setSopDraft('');
+    setFinancialNeedDraft('');
+    setCareerGoalsDraft('');
     setMissingInfoDetected([]);
     setAiPrepNotice(null);
     setRemoteApplicationId(null);
@@ -169,6 +194,10 @@ export function ScholarshipApplicationModal({
       if (res.ok && res.data) {
         setPersonalStatement(res.data.personalStatementDraft);
         setApplicationDescription(res.data.applicationDescriptionDraft);
+        if (res.data.scholarshipEssayDraft) setScholarshipEssayDraft(res.data.scholarshipEssayDraft);
+        if (res.data.statementOfPurposeDraft) setSopDraft(res.data.statementOfPurposeDraft);
+        if (res.data.financialNeedStatement) setFinancialNeedDraft(res.data.financialNeedStatement);
+        if (res.data.careerGoalsStatement) setCareerGoalsDraft(res.data.careerGoalsStatement);
         setMissingInfoDetected(res.data.missingInfoDetected);
         setAiPrepNotice(res.data.aiDraftNotice);
         const draftSave = await saveStage8ApplicationDraft({
@@ -178,7 +207,13 @@ export function ScholarshipApplicationModal({
           draftPayload: {
             personalStatement: res.data.personalStatementDraft,
             applicationDescription: res.data.applicationDescriptionDraft,
-            formAnswers: draftResult?.mappedFields ?? {},
+            formAnswers: {
+              ...(draftResult?.mappedFields ?? {}),
+              ...(res.data.scholarshipEssayDraft ? { scholarshipEssayDraft: res.data.scholarshipEssayDraft } : {}),
+              ...(res.data.statementOfPurposeDraft ? { statementOfPurposeDraft: res.data.statementOfPurposeDraft } : {}),
+              ...(res.data.financialNeedStatement ? { financialNeedStatement: res.data.financialNeedStatement } : {}),
+              ...(res.data.careerGoalsStatement ? { careerGoalsStatement: res.data.careerGoalsStatement } : {}),
+            },
             checklistItems: res.data.checklistItems,
             missingInfoDetected: res.data.missingInfoDetected,
           },
@@ -280,11 +315,109 @@ export function ScholarshipApplicationModal({
     }
   };
 
-  const handleExecuteSubmission = async () => {
-    if (!draftResult || !activeConsent) return;
+  const handleSaveProgressDraft = async () => {
+    if (!opportunity) return;
     setBusy(true);
     setErrorMsg(null);
     try {
+      const checklistItems = opportunity.requiredDocuments.map((doc) => ({
+        id: doc.docType,
+        label: doc.label,
+        required: doc.mandatory,
+        completed: documents.some(
+          (d) =>
+            d.docType === doc.docType &&
+            (d.expiresAt === null || d.expiresAt > Date.now()),
+        ),
+      }));
+      const saved = await saveStage8ApplicationDraft({
+        syncSubjectId: getOrCreateLocalSyncSubjectId(),
+        opportunityId: opportunity.id,
+        portalStatus: 'in_progress',
+        draftPayload: {
+          personalStatement: personalStatement || undefined,
+          applicationDescription: applicationDescription || undefined,
+          formAnswers: {
+            ...(draftResult?.mappedFields ?? {}),
+            ...(scholarshipEssayDraft ? { scholarshipEssayDraft } : {}),
+            ...(sopDraft ? { statementOfPurposeDraft: sopDraft } : {}),
+            ...(financialNeedDraft ? { financialNeedStatement: financialNeedDraft } : {}),
+            ...(careerGoalsDraft ? { careerGoalsStatement: careerGoalsDraft } : {}),
+          },
+          checklistItems,
+          missingInfoDetected,
+        },
+      });
+      if (saved.ok && saved.applicationId) {
+        setRemoteApplicationId(saved.applicationId);
+        setAiPrepNotice('Application progress saved to Tracker (Application in progress).');
+        onSubmissionComplete?.();
+      } else {
+        setAiPrepNotice('Draft saved locally in encrypted Vault.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickDocFile = async (docType: DocumentType, label: string, file: File) => {
+    if (!onQuickUploadDocument || !opportunity) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      await onQuickUploadDocument({
+        title: `${label} (${file.name})`,
+        docType,
+        mimeType: file.type || 'application/pdf',
+        bytes: new Uint8Array(buffer),
+        issuedAt: Date.now(),
+        expiresAt: null,
+      });
+      if (activeConsent) {
+        await runDraftPreparation(activeConsent);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save document.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExecuteSubmission = async () => {
+    if (!draftResult || !activeConsent || !opportunity) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      let ensuredAppId = remoteApplicationId;
+      if (/^[0-9a-f-]{36}$/i.test(opportunity.id)) {
+        if (!ensuredAppId) {
+          const saved = await saveStage8ApplicationDraft({
+            syncSubjectId: getOrCreateLocalSyncSubjectId(),
+            opportunityId: opportunity.id,
+            portalStatus: 'ready_for_review',
+            draftPayload: {
+              personalStatement: personalStatement || undefined,
+              applicationDescription: applicationDescription || undefined,
+              formAnswers: draftResult.mappedFields,
+              missingInfoDetected,
+            },
+          });
+          if (saved.ok && saved.applicationId) {
+            ensuredAppId = saved.applicationId;
+            setRemoteApplicationId(saved.applicationId);
+          }
+        }
+        if (ensuredAppId) {
+          await completeStage8StudentReview({
+            applicationId: ensuredAppId,
+            studentConfirmedAccuracy: studentAccuracyChecked,
+            reviewedPersonalStatement: personalStatement || undefined,
+            reviewedApplicationDescription: applicationDescription || undefined,
+            reviewedFormAnswers: draftResult.mappedFields,
+          }).catch(() => {});
+        }
+      }
       const res = await confirmAndExecuteScholarshipSubmission({
         opportunity,
         draft: draftResult.draft,
@@ -304,16 +437,41 @@ export function ScholarshipApplicationModal({
   };
 
   const handleSaveManualReceipt = async () => {
+    if (!studentPortalSubmittedConfirmed) {
+      setErrorMsg('Please confirm that you submitted the application personally on the official portal.');
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
+    const submittedAtIso = submissionDateInput
+      ? new Date(`${submissionDateInput}T12:00:00.000Z`).toISOString()
+      : new Date().toISOString();
     try {
       await recordManualOfficialReceipt({
         opportunity,
         receiptReference: receiptInput,
+        submittedAtIso,
       });
-      if (remoteApplicationId) {
+      let targetRemoteAppId = remoteApplicationId;
+      if (!targetRemoteAppId && /^[0-9a-f-]{36}$/i.test(opportunity.id)) {
+        const draftSave = await saveStage8ApplicationDraft({
+          syncSubjectId: getOrCreateLocalSyncSubjectId(),
+          opportunityId: opportunity.id,
+          portalStatus: 'ready_for_review',
+          draftPayload: {
+            personalStatement: personalStatement || undefined,
+            applicationDescription: applicationDescription || undefined,
+            formAnswers: draftResult?.mappedFields ?? {},
+          },
+        });
+        if (draftSave.ok && draftSave.applicationId) {
+          targetRemoteAppId = draftSave.applicationId;
+          setRemoteApplicationId(draftSave.applicationId);
+        }
+      }
+      if (targetRemoteAppId) {
         await recordStage8SubmissionEvidence({
-          applicationId: remoteApplicationId,
+          applicationId: targetRemoteAppId,
           submissionMethod:
             opportunity.integrationMode === 'official_api'
               ? 'official_api'
@@ -324,7 +482,7 @@ export function ScholarshipApplicationModal({
             evidenceType: 'student_receipt_reference',
             receiptReference: receiptInput.trim(),
             evidenceUrl: destinationUrl,
-            capturedAtIso: new Date().toISOString(),
+            capturedAtIso: submittedAtIso,
             providerName: opportunity.provider,
           },
         });
@@ -511,9 +669,83 @@ export function ScholarshipApplicationModal({
               </Button>
             </div>
 
+            {opportunity.requiredDocuments.length > 0 && (
+              <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-bg)] p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-[var(--color-fg)]">
+                    Personalized Document Checklist &amp; Completeness Check
+                  </p>
+                  <span className="text-[11px] text-[var(--color-fg-muted)]">
+                    Checks Vault presence only — portal verifies originals
+                  </span>
+                </div>
+                <ul className="mt-2 space-y-2">
+                  {opportunity.requiredDocuments.map((reqDoc) => {
+                    const matchedVault = documents.find(
+                      (d) =>
+                        d.docType === reqDoc.docType &&
+                        (d.expiresAt === null || d.expiresAt > Date.now()),
+                    );
+                    return (
+                      <li
+                        key={reqDoc.docType}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-2"
+                      >
+                        <div>
+                          <span className="font-medium text-[var(--color-fg)]">
+                            {reqDoc.label}
+                          </span>{' '}
+                          <span className="text-[11px] text-[var(--color-fg-muted)]">
+                            ({reqDoc.mandatory ? 'Mandatory' : 'Optional'})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <StatusBadge tone={matchedVault ? 'success' : 'warning'}>
+                            {matchedVault ? 'Uploaded in Vault' : 'Missing'}
+                          </StatusBadge>
+                          {!matchedVault && onQuickUploadDocument && !vaultLocked && (
+                            <label className="cursor-pointer rounded border border-[var(--color-border-strong)] bg-[var(--color-primary-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-primary)] hover:opacity-90">
+                              Upload
+                              <input
+                                type="file"
+                                accept=".pdf,.png,.jpg,.jpeg"
+                                className="sr-only"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) void handleQuickDocFile(reqDoc.docType, reqDoc.label, f);
+                                }}
+                              />
+                            </label>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+
+            {opportunity.steps.length > 0 && (
+              <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3 text-xs">
+                <p className="font-semibold text-[var(--color-fg)]">
+                  Step-by-Step Official Application Walkthrough
+                </p>
+                <p className="mt-0.5 text-[11px] text-[var(--color-fg-muted)]">
+                  {opportunity.integrationMode === 'official_api'
+                    ? 'Authorized submission API supported after your review.'
+                    : 'ANANTA AI prepares your answers & checklist. Final submission happens directly on the official portal — CAPTCHA, OTP, and Aadhaar gates are never bypassed.'}
+                </p>
+                <ol className="mt-2 list-decimal space-y-1 pl-4 text-[var(--color-fg)]">
+                  {opportunity.steps.map((s, idx) => (
+                    <li key={idx}>{s}</li>
+                  ))}
+                </ol>
+              </div>
+            )}
+
             {draftResult.draft.missingDocLabels.length > 0 && (
               <div className="rounded-[var(--radius-sm)] border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] p-3 text-xs text-[var(--color-warning-fg)]">
-                Missing / expired documents: {draftResult.draft.missingDocLabels.join(', ')}. Upload them in the Vault tab before final submission.
+                Missing / expired documents: {draftResult.draft.missingDocLabels.join(', ')}. Upload them above or in the Vault tab before final submission.
               </div>
             )}
 
@@ -558,31 +790,79 @@ export function ScholarshipApplicationModal({
                           <option value="true">Yes</option>
                           <option value="false">No</option>
                         </select>
-                      ) : (
-                        <input
-                          aria-label={f.label}
-                          type={f.sensitive && !revealSensitive ? 'password' : 'text'}
-                          value={
-                            userOverrides[f.fieldKey] !== undefined
-                              ? String(userOverrides[f.fieldKey])
-                              : f.value !== null
-                                ? String(f.value)
-                                : ''
-                          }
-                          onChange={(e) =>
-                            setUserOverrides((prev) => ({
-                              ...prev,
-                              [f.fieldKey]:
-                                f.fieldKey === 'academicScorePercent' ||
-                                f.fieldKey === 'annualHouseholdIncomeUsd'
-                                  ? Number(e.target.value)
+                      ) : (() => {
+                        const fieldSpec = opportunity.applicationSchema?.fields.find(
+                          (sf) => sf.fieldKey === f.fieldKey,
+                        );
+                        if (fieldSpec?.options && fieldSpec.options.length > 0) {
+                          return (
+                            <select
+                              aria-label={f.label}
+                              value={
+                                userOverrides[f.fieldKey] !== undefined
+                                  ? String(userOverrides[f.fieldKey])
+                                  : f.value !== null
+                                    ? String(f.value)
+                                    : ''
+                              }
+                              onChange={(e) =>
+                                setUserOverrides((prev) => ({
+                                  ...prev,
+                                  [f.fieldKey]: e.target.value,
+                                }))
+                              }
+                              className="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2.5 py-1.5 text-xs text-[var(--color-fg)]"
+                            >
+                              <option value="">Select {f.label}...</option>
+                              {fieldSpec.options.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt.replace(/_/g, ' ')}
+                                </option>
+                              ))}
+                            </select>
+                          );
+                        }
+                        const isNumericField =
+                          fieldSpec?.fieldType === 'number' ||
+                          f.fieldKey === 'academicScorePercent' ||
+                          f.fieldKey === 'annualHouseholdIncomeUsd' ||
+                          f.fieldKey === 'annualHouseholdIncomeInr';
+                        const isDateField =
+                          fieldSpec?.fieldType === 'date' || f.fieldKey === 'dateOfBirth';
+                        return (
+                          <input
+                            aria-label={f.label}
+                            type={
+                              f.sensitive && !revealSensitive
+                                ? 'password'
+                                : isDateField
+                                  ? 'date'
+                                  : isNumericField
+                                    ? 'number'
+                                    : 'text'
+                            }
+                            value={
+                              userOverrides[f.fieldKey] !== undefined
+                                ? String(userOverrides[f.fieldKey])
+                                : f.value !== null
+                                  ? String(f.value)
+                                  : ''
+                            }
+                            onChange={(e) =>
+                              setUserOverrides((prev) => ({
+                                ...prev,
+                                [f.fieldKey]: isNumericField
+                                  ? e.target.value === ''
+                                    ? ''
+                                    : Number(e.target.value)
                                   : e.target.value,
-                            }))
-                          }
-                          placeholder={`Enter ${f.label} (never guessed by AI)`}
-                          className="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2.5 py-1.5 text-xs text-[var(--color-fg)]"
-                        />
-                      )}
+                              }))
+                            }
+                            placeholder={`Enter ${f.label} (never guessed by AI)`}
+                            className="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2.5 py-1.5 text-xs text-[var(--color-fg)]"
+                          />
+                        );
+                      })()}
                       {f.validationError && (
                         <p className="mt-1 text-xs text-[var(--color-danger-fg)]">
                           {f.validationError}
@@ -649,6 +929,62 @@ export function ScholarshipApplicationModal({
                   />
                 </div>
               )}
+              {(scholarshipEssayDraft || sopDraft || financialNeedDraft || careerGoalsDraft) && (
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {scholarshipEssayDraft && (
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
+                        Scholarship Essay (Editable Draft)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={scholarshipEssayDraft}
+                        onChange={(e) => setScholarshipEssayDraft(e.target.value)}
+                        className="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-2.5 py-1.5 text-xs text-[var(--color-fg)]"
+                      />
+                    </div>
+                  )}
+                  {sopDraft && (
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
+                        Statement of Purpose (Editable Draft)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={sopDraft}
+                        onChange={(e) => setSopDraft(e.target.value)}
+                        className="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-2.5 py-1.5 text-xs text-[var(--color-fg)]"
+                      />
+                    </div>
+                  )}
+                  {financialNeedDraft && (
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
+                        Financial Need Statement (Draft)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={financialNeedDraft}
+                        onChange={(e) => setFinancialNeedDraft(e.target.value)}
+                        className="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-2.5 py-1.5 text-xs text-[var(--color-fg)]"
+                      />
+                    </div>
+                  )}
+                  {careerGoalsDraft && (
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
+                        Career Goals Statement (Draft)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={careerGoalsDraft}
+                        onChange={(e) => setCareerGoalsDraft(e.target.value)}
+                        className="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-2.5 py-1.5 text-xs text-[var(--color-fg)]"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
@@ -661,7 +997,15 @@ export function ScholarshipApplicationModal({
                 {revealSensitive ? 'Mask sensitive fields' : 'Show sensitive values'}
               </button>
 
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={busy}
+                  onClick={() => void handleSaveProgressDraft()}
+                >
+                  Save Application in Progress
+                </Button>
                 {activeConsent && (
                   <Button
                     variant="secondary"
@@ -729,7 +1073,9 @@ export function ScholarshipApplicationModal({
             </div>
 
             <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] p-3 text-xs">
-              <p className="font-medium text-[var(--color-fg)]">Attached Verified Documents</p>
+              <p className="font-medium text-[var(--color-fg)]">
+                Attached Documents (Completeness Checked — Official Verification on Portal)
+              </p>
               {draftResult.reviewSummary.attachedDocuments.length === 0 ? (
                 <p className="mt-1 text-[var(--color-fg-muted)]">No uploaded documents required/attached.</p>
               ) : (
@@ -802,7 +1148,10 @@ export function ScholarshipApplicationModal({
             {!execResult.submitted && (
               <div className="space-y-3 rounded-[var(--radius-sm)] border border-[var(--color-border)] p-3 text-xs">
                 <p className="font-medium text-[var(--color-fg)]">
-                  Complete submission on the official portal, then save your official receipt number:
+                  Step-by-step official submission &amp; student confirmation:
+                </p>
+                <p className="text-[11px] text-[var(--color-fg-muted)]">
+                  Complete your login (e.g. 14-digit NSP OTR / FaceAuth / OTP / CAPTCHA) directly on the official portal below. ANANTA AI never submits automatically or bypasses government security checks.
                 </p>
                 {isSafeHttpUrl(destinationUrl) && (
                   <a
@@ -815,24 +1164,60 @@ export function ScholarshipApplicationModal({
                     <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                   </a>
                 )}
-                <div className="flex flex-wrap gap-2">
+
+                <label className="flex items-start gap-2 rounded bg-[var(--color-surface-subtle)] p-2 font-medium text-[var(--color-fg)]">
                   <input
-                    type="text"
-                    value={receiptInput}
-                    onChange={(e) => setReceiptInput(e.target.value)}
-                    placeholder="Official Acknowledgement / Application ID (e.g. TN2026-10492)"
-                    className="min-w-60 flex-1 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-2.5 py-1.5 text-xs text-[var(--color-fg)]"
+                    type="checkbox"
+                    checked={studentPortalSubmittedConfirmed}
+                    onChange={(e) => setStudentPortalSubmittedConfirmed(e.target.checked)}
                   />
+                  <span>
+                    I confirm I logged into the official portal and completed submission personally (this records &ldquo;Submitted — student confirmed&rdquo;, not independent government API verification).
+                  </span>
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="flex flex-col gap-1 text-[11px] text-[var(--color-fg-muted)]">
+                    Submission Date
+                    <input
+                      type="date"
+                      aria-label="Official Portal Submission Date"
+                      value={submissionDateInput}
+                      onChange={(e) => setSubmissionDateInput(e.target.value)}
+                      className="rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-2 py-1.5 text-xs text-[var(--color-fg)]"
+                    />
+                  </label>
+                  <label className="min-w-52 flex-1 flex-col gap-1 text-[11px] text-[var(--color-fg-muted)] flex">
+                    Official Acknowledgement / Reference Number
+                    <input
+                      type="text"
+                      value={receiptInput}
+                      onChange={(e) => setReceiptInput(e.target.value)}
+                      placeholder="e.g. NSP-TN-2026-88412"
+                      className="rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-2.5 py-1.5 text-xs text-[var(--color-fg)]"
+                    />
+                  </label>
                   <Button
                     variant="primary"
                     size="sm"
                     loading={busy}
-                    disabled={receiptSaved || receiptInput.trim().length < 3}
+                    disabled={
+                      receiptSaved ||
+                      !studentPortalSubmittedConfirmed ||
+                      receiptInput.trim().length < 3
+                    }
                     onClick={() => void handleSaveManualReceipt()}
                   >
                     {receiptSaved ? 'Receipt Saved' : 'Record Official Receipt'}
                   </Button>
                 </div>
+
+                {receiptSaved && (
+                  <p className="rounded border border-[var(--color-success-border)] bg-[var(--color-success-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--color-success-fg)]">
+                    Tracker updated to <strong>Submitted — student confirmed</strong> (Ref:{' '}
+                    {receiptInput.trim()} on {submissionDateInput}). Official review status remains subject to portal confirmation.
+                  </p>
+                )}
               </div>
             )}
 
