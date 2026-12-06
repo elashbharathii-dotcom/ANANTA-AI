@@ -24,7 +24,7 @@
 [![React 19](https://img.shields.io/badge/React-19-2563EB.svg?logo=react&logoColor=white)](https://react.dev/)
 [![Fastify 5](https://img.shields.io/badge/Fastify-5-0B2E8A.svg?logo=fastify&logoColor=white)](https://fastify.dev/)
 [![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL%20%2B%20Auth-3ECF8E.svg?logo=supabase&logoColor=white)](https://supabase.com/)
-[![Google Gemini](https://img.shields.io/badge/Google-Gemini%202.5%20Flash-4285F4.svg?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
+[![Google Gemini](https://img.shields.io/badge/Google-Gemini%203.5%20Flash--Lite-4285F4.svg?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 
 </div>
 
@@ -96,7 +96,7 @@ Indian students across high school, diploma, undergraduate, postgraduate, PhD, a
 ## Proposed Solution
 
 ANANTA AI bridges discovery to confirmed submission via:
-- **Verified Catalog Engine**: `538` real records (`532` officially verified: `462` government, `57` private, `13` nonprofit) across `62/67` authoritative official portals with `100%` `https://` source provenance.
+- **Verified Catalog Engine**: `535` real records (`529` officially verified across government, CSR, and nonprofit sources) with `100%` `https://` source provenance. See [Problem Statement Alignment](docs/PROBLEM_STATEMENT_ALIGNMENT.md) and [Evaluation Audit](docs/ANANTA_AI_EVALUATION_AUDIT.md).
 - **12-Criterion Deterministic Eligibility Engine**: Computes 4 honest statuses (`Eligible`, `Possibly Eligible`, `More Info Required`, `Not Eligible`) with satisfied/unverified/missing conditions and exact missing Vault documents.
 - **Unified Gemini Intelligence Platform**: 8 specialized domain agents explaining rules, comparing schemes, extracting document metadata (always gated by student confirmation), and drafting personal statements.
 - **Zero-Trust Private Document Vault**: Private storage buckets (`public = false`), magic-byte & EICAR/script malware scanning, short-lived HMAC signed downloads, expiry alerts, and minor guardian safeguards.
@@ -202,7 +202,7 @@ flowchart TB
 
     Auth <--> SupabaseAuth["Supabase Auth (Google OAuth 2.0)"]
     VaultSvc <--> Storage["Supabase Private Bucket (public=false)"]
-    GeminiHub <--> GoogleGemini["Google Gemini 2.5 Flash API"]
+    GeminiHub <--> GoogleGemini["Google Gemini 3.5 Flash-Lite & 3.8 Live API"]
     BackendCore <--> DB[("Supabase PostgreSQL 15/16+ (47 RLS Tables, 29 Migrations)")]
     Notif --> Jobs["pg-boss / Scheduled Maintenance Sweeper"]
 ```
@@ -407,7 +407,7 @@ Key grouped endpoints (all `/api/v1/*`):
 ## Usage Instructions
 
 1. **Sign In & Onboard**: Complete the 6-step Student Profile (basic details, education, income/category only when applicable, goals, consent).
-2. **Discover & Check Eligibility**: Browse 532+ verified opportunities by state, sector, or deadline; click any scholarship to view its 12-criterion eligibility breakdown and official `https://` source link.
+2. **Discover & Check Eligibility**: Browse 529+ verified opportunities by state, sector, or deadline; click any scholarship to view its 12-criterion eligibility breakdown and official `https://` source link.
 3. **Upload Required Certificates**: Add mark sheets, income, or community certificates in the **Document Vault** (`AI Extraction` shows suggestions for you to confirm — never auto-verified).
 4. **Prepare & Apply**: Open **Prepare Application**, click **Assist with Gemini** to draft a personal statement, complete **Student Accuracy Review**, accept declarations, submit via Official API (if connected) or Guided Official Portal, and record your acknowledgement reference.
 5. **Resume Anytime**: Visit **Continuity Hub** & **Notifications** to restore saved scholarships, checklists, drafts, consented AI chats, and timezone-aware reminders.

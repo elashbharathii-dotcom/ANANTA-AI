@@ -1,4 +1,5 @@
 import { apiUrl } from '../config/api';
+import { getOrCreateLocalSyncSubjectId } from '../config/syncSubject';
 import type {
   ApplicationDraft,
   ApplicationSubmissionRecord,
@@ -9,20 +10,7 @@ import type {
 import { db, type AnantaDatabase } from '../vault/db';
 import { isApplicationConsentValid } from '../vault/vaultService';
 
-export function getOrCreateLocalSyncSubjectId(): string {
-  const KEY = 'ananta_sync_subject_uuid';
-  if (typeof localStorage !== 'undefined') {
-    const existing = localStorage.getItem(KEY);
-    if (existing && /^[0-9a-f-]{36}$/i.test(existing)) return existing;
-    const created =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : '11111111-1111-4111-8111-111111111111';
-    localStorage.setItem(KEY, created);
-    return created;
-  }
-  return '11111111-1111-4111-8111-111111111111';
-}
+export { getOrCreateLocalSyncSubjectId };
 
 export interface ExecuteSubmissionUiInput {
   opportunity: Opportunity;

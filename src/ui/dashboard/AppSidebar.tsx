@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import {
   Bell,
   CheckSquare,
@@ -13,6 +14,7 @@ import {
   FolderLock,
   X,
 } from 'lucide-react';
+import { useAccessibleModal } from '../hooks/useAccessibleModal';
 
 export type AppRouteTab =
   | 'dashboard'
@@ -113,6 +115,12 @@ export function AppSidebar({
   onCloseMobile,
   onNavigate,
 }: AppSidebarProps) {
+  const mobileDrawerRef = useRef<HTMLElement | null>(null);
+  useAccessibleModal({
+    open: mobileOpen,
+    onClose: onCloseMobile,
+    containerRef: mobileDrawerRef,
+  });
   const renderNavBody = (isMobileDrawer = false) => (
     <div className="flex h-full flex-col justify-between px-3.5 py-4">
       <div>
@@ -273,11 +281,17 @@ export function AppSidebar({
           aria-modal="true"
           aria-label="Mobile navigation drawer"
         >
-          <div
+          <button
+            type="button"
+            aria-label="Close mobile navigation drawer"
+            tabIndex={-1}
             className="fixed inset-0 bg-[var(--color-scrim)] backdrop-blur-xs"
             onClick={onCloseMobile}
           />
-          <aside className="relative z-10 flex h-full w-[264px] max-w-[85vw] flex-col overflow-y-auto border-r border-[var(--color-border)] bg-white/95 backdrop-blur-xl shadow-xl">
+          <aside
+            ref={mobileDrawerRef}
+            className="relative z-10 flex h-full w-[264px] max-w-[85vw] flex-col overflow-y-auto border-r border-[var(--color-border)] bg-white/95 backdrop-blur-xl shadow-xl"
+          >
             {renderNavBody(true)}
           </aside>
         </div>

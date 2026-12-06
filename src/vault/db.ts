@@ -20,11 +20,6 @@ import type {
   UserPreferences,
   UserRole,
 } from '../domain/schemas';
-import {
-  createInitialRoles,
-  createSampleIntents,
-  createSeedOpportunities,
-} from '../domain/seed';
 import type { WrappedKeyEnvelope } from './crypto';
 
 export interface VaultMetaRecord {
@@ -110,8 +105,9 @@ export class AnantaDatabase extends Dexie {
       })
       .upgrade(async (tx) => {
         const oppTable = tx.table('opportunities');
+        const { createSeedOpportunities } = await import('../domain/seed');
         const fresh = createSeedOpportunities();
-        const byId = new Map(fresh.map((o) => [o.id, o]));
+        const byId = new Map(fresh.map((o: Opportunity) => [o.id, o]));
         await oppTable.toCollection().modify((opp: Partial<Opportunity>) => {
           if (opp.id && byId.has(opp.id) && opp.isSampleFixture !== false) {
             Object.assign(opp, byId.get(opp.id));
@@ -166,6 +162,15 @@ export const db = new AnantaDatabase();
 
 export async function ensureDatabaseSeeded(targetDb: AnantaDatabase = db): Promise<void> {
   const now = Date.now();
+  const [roleCountInit, oppCountInit, intentCountInit] = await Promise.all([
+    targetDb.roles.count(),
+    targetDb.opportunities.count(),
+    targetDb.intents.count(),
+  ]);
+  const seedMod =
+    roleCountInit === 0 || oppCountInit === 0 || intentCountInit === 0
+      ? await import('../domain/seed')
+      : null;
 
   await targetDb.transaction(
     'rw',
@@ -179,18 +184,18 @@ export async function ensureDatabaseSeeded(targetDb: AnantaDatabase = db): Promi
     ],
     async () => {
       const roleCount = await targetDb.roles.count();
-      if (roleCount === 0) {
-        await targetDb.roles.bulkAdd(createInitialRoles(now));
+      if (roleCount === 0 && seedMod) {
+        await targetDb.roles.bulkAdd(seedMod.createInitialRoles(now));
       }
 
       const oppCount = await targetDb.opportunities.count();
-      if (oppCount === 0) {
-        await targetDb.opportunities.bulkAdd(createSeedOpportunities(now));
+      if (oppCount === 0 && seedMod) {
+        await targetDb.opportunities.bulkAdd(seedMod.createSeedOpportunities(now));
       }
 
       const intentCount = await targetDb.intents.count();
-      if (intentCount === 0) {
-        await targetDb.intents.bulkAdd(createSampleIntents(now));
+      if (intentCount === 0 && seedMod) {
+        await targetDb.intents.bulkAdd(seedMod.createSampleIntents(now));
       }
 
       const meta = await targetDb.vaultMeta.get('primary');

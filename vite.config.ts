@@ -18,6 +18,18 @@ export default defineConfig({
       },
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom'],
+          'vendor-dexie': ['dexie', 'dexie-react-hooks'],
+          'vendor-validation': ['zod'],
+          'vendor-icons': ['lucide-react'],
+        },
+      },
+    },
+  },
   worker: {
     format: 'es',
   },

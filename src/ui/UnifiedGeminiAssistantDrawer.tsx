@@ -254,7 +254,7 @@ export function UnifiedGeminiAssistantDrawer({
 
             {/* 8 Specialized Agent Selector */}
             <div>
-              <p className="mb-1.5 text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+              <p className="mb-1.5 text-[11px] font-bold tracking-wider text-slate-600 uppercase">
                 Specialized Agents (8)
               </p>
               <div className="flex flex-wrap gap-1.5">
@@ -277,7 +277,7 @@ export function UnifiedGeminiAssistantDrawer({
 
             {/* Context-Aware Starter Prompts */}
             <div className="space-y-1.5">
-              <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+              <p className="text-[11px] font-bold tracking-wider text-slate-600 uppercase">
                 Quick Actions for {contextModule}
               </p>
               {CONTEXT_STARTERS[contextModule].map((starter) => (

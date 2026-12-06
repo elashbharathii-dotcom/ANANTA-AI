@@ -78,7 +78,7 @@ export const UniversalActionSchema = z.object({
   title: z.string().min(1),
   description: z.string().min(1),
   toolName: z.string().optional(),
-  toolArgs: z.record(z.unknown()).optional(),
+  toolArgs: z.record(z.string(), z.unknown()).optional(),
   requiresConfirmation: z.boolean().default(false),
   externalUrl: z.string().url().optional(),
 });
@@ -129,7 +129,7 @@ export const ExecuteToolRequestSchema = z.object({
     'getSavedApplications',
     'searchOfficialGovernmentSchemes',
   ]),
-  args: z.record(z.unknown()).default({}),
+  args: z.record(z.string(), z.unknown()).default({}),
   userConfirmed: z.boolean().default(false),
 });
 

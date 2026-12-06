@@ -1394,23 +1394,36 @@ export interface GeminiStatusResponse {
   } | null;
 }
 
+const geminiStatusInFlight = new Map<string, Promise<GeminiStatusResponse | null>>();
+
 export async function fetchGeminiStatus(
   probe = false,
   refresh = false,
 ): Promise<GeminiStatusResponse | null> {
-  try {
-    const params = new URLSearchParams();
-    if (probe) params.set('probe', 'true');
-    if (refresh) params.set('refresh', 'true');
-    const qs = params.toString();
-    const res = await fetch(apiUrl(`/api/v1/gemini/status${qs ? `?${qs}` : ''}`), {
-      headers: { accept: 'application/json' },
-    });
-    if (!res.ok || isHtmlContentType(res)) return null;
-    return safeParseJsonResponse<GeminiStatusResponse>(res);
-  } catch {
-    return null;
+  const params = new URLSearchParams();
+  if (probe) params.set('probe', 'true');
+  if (refresh) params.set('refresh', 'true');
+  const qs = params.toString();
+  const key = qs || 'default';
+  if (!refresh) {
+    const existing = geminiStatusInFlight.get(key);
+    if (existing) return existing;
   }
+  const reqPromise = (async () => {
+    try {
+      const res = await fetch(apiUrl(`/api/v1/gemini/status${qs ? `?${qs}` : ''}`), {
+        headers: { accept: 'application/json' },
+      });
+      if (!res.ok || isHtmlContentType(res)) return null;
+      return await safeParseJsonResponse<GeminiStatusResponse>(res);
+    } catch {
+      return null;
+    } finally {
+      geminiStatusInFlight.delete(key);
+    }
+  })();
+  if (!refresh) geminiStatusInFlight.set(key, reqPromise);
+  return reqPromise;
 }
 
 export async function explainEligibilityWithGemini(input: {

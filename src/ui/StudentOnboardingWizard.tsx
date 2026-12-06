@@ -213,7 +213,6 @@ export function StudentOnboardingWizard({
   useEffect(() => {
     if (!onboardingCompleted && editingWizard) return;
     void loadRecommendations();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onboardingCompleted, editingWizard, syncSubjectId, authToken]);
 
   const effectiveAge = useMemo(
@@ -447,7 +446,7 @@ export function StudentOnboardingWizard({
           <div className="mt-6 space-y-5">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               <div className="rounded-2xl border border-slate-200/80 bg-white/75 p-4 shadow-xs">
-                <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                <p className="text-[11px] font-bold tracking-wider text-slate-600 uppercase">
                   Basic &amp; Domicile
                 </p>
                 <p className="mt-1.5 text-base font-bold text-[#101D3A]">
@@ -462,7 +461,7 @@ export function StudentOnboardingWizard({
               </div>
 
               <div className="rounded-2xl border border-slate-200/80 bg-white/75 p-4 shadow-xs">
-                <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                <p className="text-[11px] font-bold tracking-wider text-slate-600 uppercase">
                   Academic Track
                 </p>
                 <p className="mt-1.5 text-base font-bold text-[#101D3A]">
@@ -478,7 +477,7 @@ export function StudentOnboardingWizard({
               </div>
 
               <div className="rounded-2xl border border-slate-200/80 bg-white/75 p-4 shadow-xs">
-                <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                <p className="text-[11px] font-bold tracking-wider text-slate-600 uppercase">
                   Eligibility &amp; Readiness
                 </p>
                 <p className="mt-1.5 text-base font-bold text-[#101D3A]">
@@ -551,7 +550,7 @@ export function StudentOnboardingWizard({
                           >
                             {rec.eligibilityLabel}
                           </span>
-                          <span className="text-[11px] font-medium text-slate-400 capitalize">
+                          <span className="text-[11px] font-medium text-slate-600 capitalize">
                             {rec.sector}
                           </span>
                         </div>
@@ -633,7 +632,7 @@ export function StudentOnboardingWizard({
 
                 {matchHistory.length > 0 && (
                   <div className="mt-3 space-y-1.5 border-t border-slate-100 pt-3">
-                    <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                    <p className="text-[11px] font-bold tracking-wider text-slate-600 uppercase">
                       Recent Assessment Changes
                     </p>
                     {matchHistory.slice(0, 5).map((h) => (

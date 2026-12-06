@@ -448,7 +448,7 @@ export const NotificationPreferencesSchema = z.object({
   pushSubscription: z
     .object({
       endpoint: z.string().url(),
-      keys: z.record(z.string()).optional(),
+      keys: z.record(z.string(), z.string()).optional(),
     })
     .nullable()
     .optional(),

@@ -785,7 +785,6 @@ export function DocumentVaultPanel({
         <div className="space-y-6">
           {pendingConfirmDoc && (
             <section
-              role="region"
               aria-label="Confirm Gemini extracted metadata"
               className="glass-strip rounded-2xl border-2 border-amber-300/80 bg-amber-50/70 p-5"
             >

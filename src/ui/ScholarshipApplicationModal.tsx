@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
@@ -41,6 +41,7 @@ import type {
   UserRole,
 } from '../domain/schemas';
 import { isSafeHttpUrl } from '../engine/continuity';
+import { useAccessibleModal } from './hooks/useAccessibleModal';
 import {
   grantApplicationConsent,
   isApplicationConsentValid,
@@ -143,6 +144,13 @@ export function ScholarshipApplicationModal({
   const [remoteApplicationId, setRemoteApplicationId] = useState<string | null>(null);
   const [studentAccuracyChecked, setStudentAccuracyChecked] = useState(false);
   const [studentPortalSubmittedConfirmed, setStudentPortalSubmittedConfirmed] = useState(false);
+  const modalContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useAccessibleModal({
+    open,
+    onClose,
+    containerRef: modalContainerRef,
+  });
   const [submissionDateInput, setSubmissionDateInput] = useState(() =>
     new Date().toISOString().slice(0, 10),
   );
@@ -504,7 +512,10 @@ export function ScholarshipApplicationModal({
       aria-labelledby="app-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--color-scrim)] p-4 backdrop-blur-xs"
     >
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-5 shadow-xl">
+      <div
+        ref={modalContainerRef}
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-5 shadow-xl"
+      >
         <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] pb-3">
           <div>
             <p className="text-xs font-medium text-[var(--color-primary)]">
@@ -906,10 +917,11 @@ export function ScholarshipApplicationModal({
                 </div>
               )}
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
+                <label htmlFor="stage8-personal-statement" className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
                   Personal Statement / Application Narrative (Editable Draft)
                 </label>
                 <textarea
+                  id="stage8-personal-statement"
                   rows={3}
                   value={personalStatement}
                   onChange={(e) => setPersonalStatement(e.target.value)}
@@ -919,10 +931,11 @@ export function ScholarshipApplicationModal({
               </div>
               {applicationDescription && (
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
+                  <label htmlFor="stage8-app-description" className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
                     Application Summary Description
                   </label>
                   <input
+                    id="stage8-app-description"
                     type="text"
                     value={applicationDescription}
                     onChange={(e) => setApplicationDescription(e.target.value)}
@@ -934,10 +947,11 @@ export function ScholarshipApplicationModal({
                 <div className="grid gap-2.5 sm:grid-cols-2">
                   {scholarshipEssayDraft && (
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
+                      <label htmlFor="stage8-scholarship-essay" className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
                         Scholarship Essay (Editable Draft)
                       </label>
                       <textarea
+                        id="stage8-scholarship-essay"
                         rows={2}
                         value={scholarshipEssayDraft}
                         onChange={(e) => setScholarshipEssayDraft(e.target.value)}
@@ -947,10 +961,11 @@ export function ScholarshipApplicationModal({
                   )}
                   {sopDraft && (
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
+                      <label htmlFor="stage8-sop-draft" className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
                         Statement of Purpose (Editable Draft)
                       </label>
                       <textarea
+                        id="stage8-sop-draft"
                         rows={2}
                         value={sopDraft}
                         onChange={(e) => setSopDraft(e.target.value)}
@@ -960,10 +975,11 @@ export function ScholarshipApplicationModal({
                   )}
                   {financialNeedDraft && (
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
+                      <label htmlFor="stage8-financial-need" className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
                         Financial Need Statement (Draft)
                       </label>
                       <textarea
+                        id="stage8-financial-need"
                         rows={2}
                         value={financialNeedDraft}
                         onChange={(e) => setFinancialNeedDraft(e.target.value)}
@@ -973,10 +989,11 @@ export function ScholarshipApplicationModal({
                   )}
                   {careerGoalsDraft && (
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
+                      <label htmlFor="stage8-career-goals" className="mb-1 block text-[11px] font-medium text-[var(--color-fg)]">
                         Career Goals Statement (Draft)
                       </label>
                       <textarea
+                        id="stage8-career-goals"
                         rows={2}
                         value={careerGoalsDraft}
                         onChange={(e) => setCareerGoalsDraft(e.target.value)}

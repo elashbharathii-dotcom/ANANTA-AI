@@ -393,7 +393,7 @@ export class UniversalToolRegistry {
           const parsed = z
             .object({
               opportunityId: z.string().uuid(),
-              profile: z.record(z.unknown()).optional(),
+              profile: z.record(z.string(), z.unknown()).optional(),
             })
             .parse(input.args);
           const detail = await this.repo.getOpportunityDetail(parsed.opportunityId);
@@ -419,7 +419,7 @@ export class UniversalToolRegistry {
           const parsed = z
             .object({
               opportunityIds: z.array(z.string().uuid()).min(1).max(4),
-              profile: z.record(z.unknown()).optional(),
+              profile: z.record(z.string(), z.unknown()).optional(),
             })
             .parse(input.args);
           const mergedProfile = { ...(input.fallbackProfile ?? {}), ...(parsed.profile ?? {}) };

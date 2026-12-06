@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
@@ -29,11 +29,6 @@ import {
 import { toProfileMap } from './engine/eligibility';
 import { buildMinimizedAiContext } from './engine/privacyGate';
 import { t } from './i18n/translations';
-import { AdminDashboardPanel } from './ui/AdminDashboardPanel';
-import { AiChatWorkspace } from './ui/AiChatWorkspace';
-import { AuthModal } from './ui/AuthModal';
-import { NotificationsPanel } from './ui/NotificationsPanel';
-import { ScholarshipApplicationModal } from './ui/ScholarshipApplicationModal';
 import {
   clearPersistedAuthSession,
   exchangeGoogleOAuthSession,
@@ -52,23 +47,62 @@ import {
   saveOpportunityRemote,
 } from './agents/remoteCatalogClient';
 import { apiUrl, checkBackendHealth, isHtmlContentType } from './config/api';
+import { getOrCreateLocalSyncSubjectId } from './config/syncSubject';
 import { AppSidebar, type AppRouteTab } from './ui/dashboard/AppSidebar';
 import { DashboardHeader } from './ui/dashboard/DashboardHeader';
 import { DashboardView } from './ui/dashboard/DashboardView';
-import { HelpSupportPanel } from './ui/dashboard/HelpSupportPanel';
 import type { Opportunity } from './domain/schemas';
-import { ContinuityHub } from './ui/ContinuityHub';
-import { DataIntelligenceDashboard } from './ui/DataIntelligenceDashboard';
-import { DocumentVaultPanel } from './ui/DocumentVaultPanel';
-import { GuidanceDrawer } from './ui/GuidanceDrawer';
-import { OpportunityDetailPage } from './ui/OpportunityDetailPage';
-import { OpportunityDiscovery } from './ui/OpportunityDiscovery';
-import { PrivacyVaultPanel } from './ui/PrivacyVaultPanel';
-import { RoleProfilePanel } from './ui/RoleProfilePanel';
-import { UnifiedGeminiAssistantDrawer } from './ui/UnifiedGeminiAssistantDrawer';
-import { UniversalIntelligenceWorkspace } from './ui/UniversalIntelligenceWorkspace';
 import { ErrorBoundary } from './ui/primitives/ErrorBoundary';
 import { ToastRegion, type ToastItem } from './ui/primitives/ToastRegion';
+
+const AdminDashboardPanel = lazy(() =>
+  import('./ui/AdminDashboardPanel').then((m) => ({ default: m.AdminDashboardPanel })),
+);
+const AiChatWorkspace = lazy(() =>
+  import('./ui/AiChatWorkspace').then((m) => ({ default: m.AiChatWorkspace })),
+);
+const AuthModal = lazy(() =>
+  import('./ui/AuthModal').then((m) => ({ default: m.AuthModal })),
+);
+const NotificationsPanel = lazy(() =>
+  import('./ui/NotificationsPanel').then((m) => ({ default: m.NotificationsPanel })),
+);
+const ScholarshipApplicationModal = lazy(() =>
+  import('./ui/ScholarshipApplicationModal').then((m) => ({ default: m.ScholarshipApplicationModal })),
+);
+const HelpSupportPanel = lazy(() =>
+  import('./ui/dashboard/HelpSupportPanel').then((m) => ({ default: m.HelpSupportPanel })),
+);
+const ContinuityHub = lazy(() =>
+  import('./ui/ContinuityHub').then((m) => ({ default: m.ContinuityHub })),
+);
+const DataIntelligenceDashboard = lazy(() =>
+  import('./ui/DataIntelligenceDashboard').then((m) => ({ default: m.DataIntelligenceDashboard })),
+);
+const DocumentVaultPanel = lazy(() =>
+  import('./ui/DocumentVaultPanel').then((m) => ({ default: m.DocumentVaultPanel })),
+);
+const GuidanceDrawer = lazy(() =>
+  import('./ui/GuidanceDrawer').then((m) => ({ default: m.GuidanceDrawer })),
+);
+const OpportunityDetailPage = lazy(() =>
+  import('./ui/OpportunityDetailPage').then((m) => ({ default: m.OpportunityDetailPage })),
+);
+const OpportunityDiscovery = lazy(() =>
+  import('./ui/OpportunityDiscovery').then((m) => ({ default: m.OpportunityDiscovery })),
+);
+const PrivacyVaultPanel = lazy(() =>
+  import('./ui/PrivacyVaultPanel').then((m) => ({ default: m.PrivacyVaultPanel })),
+);
+const RoleProfilePanel = lazy(() =>
+  import('./ui/RoleProfilePanel').then((m) => ({ default: m.RoleProfilePanel })),
+);
+const UnifiedGeminiAssistantDrawer = lazy(() =>
+  import('./ui/UnifiedGeminiAssistantDrawer').then((m) => ({ default: m.UnifiedGeminiAssistantDrawer })),
+);
+const UniversalIntelligenceWorkspace = lazy(() =>
+  import('./ui/UniversalIntelligenceWorkspace').then((m) => ({ default: m.UniversalIntelligenceWorkspace })),
+);
 import {
   db,
   ensureDatabaseSeeded,
@@ -110,23 +144,6 @@ const VALID_TABS: TabId[] = [
 ];
 const IDLE_LOCK_TIMEOUT_MS = 15 * 60 * 1000;
 
-function getOrCreateSyncSubjectId(): string {
-  const fallback = '00000000-0000-4000-8000-000000000001';
-  if (typeof window === 'undefined') return fallback;
-  try {
-    const existing = window.localStorage.getItem('ananta_sync_subject_id');
-    if (existing && /^[0-9a-f-]{36}$/i.test(existing)) return existing;
-    const generated =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : fallback;
-    window.localStorage.setItem('ananta_sync_subject_id', generated);
-    return generated;
-  } catch {
-    return fallback;
-  }
-}
-
 function readRouteFromHash(): RouteState {
   if (typeof window === 'undefined') return { tab: 'dashboard', detailId: null };
   const raw = window.location.hash.replace(/^#\/?/, '');
@@ -165,7 +182,7 @@ export function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [geminiActive, setGeminiActive] = useState(false);
   const [geminiModelName, setGeminiModelName] = useState<string | undefined>(undefined);
-  const [localSubjectId] = useState<string>(() => getOrCreateSyncSubjectId());
+  const [localSubjectId] = useState<string>(() => getOrCreateLocalSyncSubjectId());
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [guidanceTarget, setGuidanceTarget] = useState<{
     open: boolean;
@@ -175,6 +192,7 @@ export function App() {
   const mainHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const shouldMoveFocusRef = useRef(false);
   const promptedOnboardingForUserRef = useRef<string | null>(null);
+  const syncInFlightRef = useRef<Promise<void> | null>(null);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [onboardingProgressPct, setOnboardingProgressPct] = useState(0);
 
@@ -201,48 +219,51 @@ export function App() {
     }
   }, []);
 
-  const syncBackendCatalog = useCallback(async () => {
-    setBackendStatus('checking');
-    const [health, remote] = await Promise.all([
-      checkBackendHealth(),
-      fetchVerifiedCatalogFromBackend(1000),
-    ]);
-    if (!remote.available && !health.ok) {
-      setBackendStatus('unavailable');
-      return;
-    }
-    setBackendStatus('connected');
-    if (health.geminiModel) setGeminiModelName(health.geminiModel);
-    void refreshGeminiConnection();
+  const syncBackendCatalog = useCallback(() => {
+    if (syncInFlightRef.current) return syncInFlightRef.current;
+    const run = (async () => {
+      setBackendStatus('checking');
+      const [health, remote] = await Promise.all([
+        checkBackendHealth(),
+        fetchVerifiedCatalogFromBackend(1000),
+      ]);
+      if (!remote.available && !health.ok) {
+        setBackendStatus('unavailable');
+        return;
+      }
+      setBackendStatus('connected');
+      if (health.geminiModel) setGeminiModelName(health.geminiModel);
+      void refreshGeminiConnection();
 
-    void fetch(apiUrl('/api/v1/sources'), { headers: { accept: 'application/json' } })
-      .then(async (res) => {
-        if (!res.ok || isHtmlContentType(res)) return;
-        const body = (await res.json()) as { sources?: unknown[] };
-        if (Array.isArray(body.sources) && body.sources.length > 0) {
-          setSourcesCount(body.sources.length);
-        }
-      })
-      .catch(() => {});
+      void fetch(apiUrl('/api/v1/sources'), { headers: { accept: 'application/json' } })
+        .then(async (res) => {
+          if (!res.ok || isHtmlContentType(res)) return;
+          const body = (await res.json()) as { sources?: unknown[] };
+          if (Array.isArray(body.sources) && body.sources.length > 0) {
+            setSourcesCount(body.sources.length);
+          }
+        })
+        .catch(() => {});
 
-    if (remote.items.length > 0) {
-      await db.transaction('rw', db.opportunities, async () => {
-        await db.opportunities.filter((o) => Boolean(o.isSampleFixture)).delete();
-        await db.opportunities.bulkPut(remote.items);
-      });
-    } else {
-      await queryRemoteDiscovery({
-        query: '',
-        category: 'all',
-        regionCode: 'all',
-        targetRoles: [],
-        deadlineFilter: 'all',
-      });
-    }
-  }, [refreshGeminiConnection]);
-
-  useEffect(() => {
-    void refreshGeminiConnection();
+      if (remote.items.length > 0) {
+        await db.transaction('rw', db.opportunities, async () => {
+          await db.opportunities.filter((o) => Boolean(o.isSampleFixture)).delete();
+          await db.opportunities.bulkPut(remote.items);
+        });
+      } else {
+        await queryRemoteDiscovery({
+          query: '',
+          category: 'all',
+          regionCode: 'all',
+          targetRoles: [],
+          deadlineFilter: 'all',
+        });
+      }
+    })().finally(() => {
+      syncInFlightRef.current = null;
+    });
+    syncInFlightRef.current = run;
+    return run;
   }, [refreshGeminiConnection]);
 
   useEffect(() => {
@@ -1020,7 +1041,18 @@ export function App() {
           )}
 
           <ErrorBoundary sectionName={activeHeading}>
-            {detailAssessment ? (
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="glass-panel rounded-2xl p-6 text-sm text-[var(--color-fg-muted)]"
+                >
+                  Loading {activeHeading}…
+                </div>
+              }
+            >
+              {detailAssessment ? (
               <OpportunityDetailPage
                 assessment={detailAssessment}
                 roles={roles}
@@ -1277,6 +1309,7 @@ export function App() {
                 }}
               />
             )}
+            </Suspense>
           </ErrorBoundary>
         </main>
       </div>
@@ -1308,76 +1341,84 @@ export function App() {
         })}
       </nav>
 
-      <ScholarshipApplicationModal
-        open={applicationTarget !== null}
-        opportunity={applicationTarget}
-        roles={roles}
-        attributes={attributes}
-        intents={intents}
-        documents={documents}
-        consentGrants={consentGrants}
-        vaultLocked={vaultLocked}
-        vaultKey={vaultKey}
-        locale={locale}
-        presentationMode={presentationMode}
-        onQuickUploadDocument={handleUploadDocument}
-        onClose={() => setApplicationTarget(null)}
-        onSubmissionComplete={() => pushToast('Application progress updated')}
-      />
+      <Suspense fallback={null}>
+        {applicationTarget !== null && (
+          <ScholarshipApplicationModal
+            open={applicationTarget !== null}
+            opportunity={applicationTarget}
+            roles={roles}
+            attributes={attributes}
+            intents={intents}
+            documents={documents}
+            consentGrants={consentGrants}
+            vaultLocked={vaultLocked}
+            vaultKey={vaultKey}
+            locale={locale}
+            presentationMode={presentationMode}
+            onQuickUploadDocument={handleUploadDocument}
+            onClose={() => setApplicationTarget(null)}
+            onSubmissionComplete={() => pushToast('Application progress updated')}
+          />
+        )}
 
-      <GuidanceDrawer
-        open={guidanceTarget.open}
-        onClose={() => setGuidanceTarget((prev) => ({ ...prev, open: false }))}
-        roles={roles}
-        attributes={attributes}
-        intents={intents}
-        documents={documents}
-        assessment={guidanceTarget.assessment}
-        locale={locale}
-        presentationMode={presentationMode}
-        vaultLocked={vaultLocked}
-      />
+        {guidanceTarget.open && (
+          <GuidanceDrawer
+            open={guidanceTarget.open}
+            onClose={() => setGuidanceTarget((prev) => ({ ...prev, open: false }))}
+            roles={roles}
+            attributes={attributes}
+            intents={intents}
+            documents={documents}
+            assessment={guidanceTarget.assessment}
+            locale={locale}
+            presentationMode={presentationMode}
+            vaultLocked={vaultLocked}
+          />
+        )}
 
-      <UnifiedGeminiAssistantDrawer
-        activeTab={route.tab}
-        locale={locale}
-        assessments={assessments}
-        syncSubjectId={effectiveSyncSubjectId}
-        authToken={authToken}
-        activeOpportunityId={route.detailId ?? undefined}
-        onOpenDetail={(id) => void handleOpenDetail(id)}
-      />
+        <UnifiedGeminiAssistantDrawer
+          activeTab={route.tab}
+          locale={locale}
+          assessments={assessments}
+          syncSubjectId={effectiveSyncSubjectId}
+          authToken={authToken}
+          activeOpportunityId={route.detailId ?? undefined}
+          onOpenDetail={(id) => void handleOpenDetail(id)}
+        />
 
-      <AuthModal
-        open={authModalOpen}
-        currentUser={currentUser}
-        authToken={authToken}
-        externalError={authExternalError}
-        onClearExternalError={() => setAuthExternalError(null)}
-        onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={(user, token, refreshToken, expiresAt, authProvider) => {
-          const resolvedExpires = expiresAt ?? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-          setCurrentUser(user);
-          setAuthToken(token);
-          setAuthExpiresAt(resolvedExpires);
-          setAuthExternalError(null);
-          persistAuthSession({
-            user,
-            token,
-            refreshToken: refreshToken ?? null,
-            expiresAt: resolvedExpires,
-            authProvider,
-          });
-          pushToast(`Signed in as ${user.displayName}`);
-        }}
-        onLoggedOut={(reason) => {
-          setCurrentUser(null);
-          setAuthToken(null);
-          setAuthExpiresAt(null);
-          clearPersistedAuthSession();
-          pushToast(reason ?? 'Signed out');
-        }}
-      />
+        {authModalOpen && (
+          <AuthModal
+            open={authModalOpen}
+            currentUser={currentUser}
+            authToken={authToken}
+            externalError={authExternalError}
+            onClearExternalError={() => setAuthExternalError(null)}
+            onClose={() => setAuthModalOpen(false)}
+            onAuthenticated={(user, token, refreshToken, expiresAt, authProvider) => {
+              const resolvedExpires = expiresAt ?? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+              setCurrentUser(user);
+              setAuthToken(token);
+              setAuthExpiresAt(resolvedExpires);
+              setAuthExternalError(null);
+              persistAuthSession({
+                user,
+                token,
+                refreshToken: refreshToken ?? null,
+                expiresAt: resolvedExpires,
+                authProvider,
+              });
+              pushToast(`Signed in as ${user.displayName}`);
+            }}
+            onLoggedOut={(reason) => {
+              setCurrentUser(null);
+              setAuthToken(null);
+              setAuthExpiresAt(null);
+              clearPersistedAuthSession();
+              pushToast(reason ?? 'Signed out');
+            }}
+          />
+        )}
+      </Suspense>
 
       <ToastRegion
         toasts={toasts}

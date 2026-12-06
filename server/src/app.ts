@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
+import compress from '@fastify/compress';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { registerGlobalErrorHandler } from './app/errorHandling.js';
+import { PublicResponseCache } from './app/publicResponseCache.js';
 import { AuthService } from './auth/authService.js';
 import {
   getMissingSupabaseEnvKeys,
@@ -102,9 +105,18 @@ export async function createServerApp(options: {
           },
   });
 
+  registerGlobalErrorHandler(app, env.NODE_ENV === 'production');
+
   await app.register(helmet, {
     contentSecurityPolicy: false, // JSON API server; frontend serves HTML CSP
   });
+
+  await app.register(compress, {
+    global: true,
+    threshold: 1024,
+  });
+
+  const publicCache = new PublicResponseCache(30_000, 64);
 
   const configuredOrigins = env.CORS_ORIGIN.split(',')
     .map((s) => s.trim().replace(/\/+$/, ''))
@@ -793,7 +805,7 @@ export async function createServerApp(options: {
     socialCategory: z.string().max(32).nullable().optional(),
     eligibilityCategories: z.array(z.string().max(48)).max(15).optional(),
     scholarshipInterests: z.array(z.string().max(64)).max(15).optional(),
-    documentReadiness: z.record(DocumentReadinessValueSchema).optional(),
+    documentReadiness: z.record(z.string(), DocumentReadinessValueSchema).optional(),
     gender: z.string().max(24).nullable().optional(),
     disabilityStatus: z.boolean().nullable().optional(),
     disabilityPercent: z.number().int().min(0).max(100).nullable().optional(),
@@ -803,6 +815,12 @@ export async function createServerApp(options: {
   app.get('/api/v1/student/profile', async (req, reply) => {
     const optionalUser = await resolveOptionalUser(req);
     const querySubject = (req.query as { syncSubjectId?: string })?.syncSubjectId;
+    if (requireVerifiedSession && !optionalUser) {
+      return reply.code(401).send({
+        error: 'SESSION_AUTH_REQUIRED',
+        message: 'Authenticated bearer session is required in production mode.',
+      });
+    }
     if (optionalUser && querySubject && querySubject !== optionalUser.syncSubjectId) {
       return reply.code(403).send({
         error: 'FORBIDDEN_PROFILE_ACCESS',
@@ -1764,7 +1782,14 @@ export async function createServerApp(options: {
     if (!parsed.success) {
       return reply.code(400).send({ error: 'INVALID_QUERY', issues: parsed.error.issues });
     }
-    return repo.listOpportunities(parsed.data);
+    const cacheKey = `opportunities:${JSON.stringify(parsed.data)}`;
+    const cached = publicCache.get<Awaited<ReturnType<typeof repo.listOpportunities>>>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    const data = await repo.listOpportunities(parsed.data);
+    publicCache.set(cacheKey, data);
+    return data;
   });
 
   app.get('/api/v1/opportunities/:id', async (req, reply) => {
@@ -1917,9 +1942,21 @@ export async function createServerApp(options: {
   });
 
   // Notifications & Preferences (Deduplicated In-App Alerts + Honest SMTP Status)
-  const resolveNotificationSubject = async (req: FastifyRequest): Promise<string | null> => {
+  const resolveNotificationSubject = async (
+    req: FastifyRequest,
+    reply?: FastifyReply,
+  ): Promise<string | null> => {
     const user = await resolveOptionalUser(req);
     if (user) return user.syncSubjectId;
+    if (requireVerifiedSession) {
+      if (reply) {
+        void reply.code(401).send({
+          error: 'SESSION_AUTH_REQUIRED',
+          message: 'Authenticated bearer session is required in production mode.',
+        });
+      }
+      return null;
+    }
     const querySubject = (req.query as { syncSubjectId?: string })?.syncSubjectId;
     if (querySubject && z.string().uuid().safeParse(querySubject).success) return querySubject;
     const headerSubject = req.headers['x-sync-subject-id'];
@@ -1930,8 +1967,9 @@ export async function createServerApp(options: {
   };
 
   app.get('/api/v1/notifications', async (req, reply) => {
-    const subjectId = await resolveNotificationSubject(req);
+    const subjectId = await resolveNotificationSubject(req, reply);
     if (!subjectId) {
+      if (reply.sent) return;
       return reply.code(400).send({ error: 'SYNC_SUBJECT_ID_OR_AUTH_REQUIRED' });
     }
     await stage9Engine.syncAllRemindersForSubject(subjectId);
@@ -1959,7 +1997,12 @@ export async function createServerApp(options: {
       return reply.code(400).send({ error: 'INVALID_PREFERENCES', issues: parsed.error.issues });
     }
     const user = await resolveOptionalUser(req);
-    const subjectId = user?.syncSubjectId ?? parsed.data.syncSubjectId;
+    let subjectId = user?.syncSubjectId ?? parsed.data.syncSubjectId;
+    if (requireVerifiedSession) {
+      const owner = await resolveOwnedSubject(req, reply, parsed.data.syncSubjectId);
+      if (!owner) return;
+      subjectId = owner.syncSubjectId;
+    }
     if (!subjectId) {
       return reply.code(400).send({ error: 'SYNC_SUBJECT_ID_OR_AUTH_REQUIRED' });
     }
@@ -1979,7 +2022,8 @@ export async function createServerApp(options: {
       .string()
       .uuid()
       .safeParse((req.params as { notificationId: string }).notificationId);
-    const subjectId = await resolveNotificationSubject(req);
+    const subjectId = await resolveNotificationSubject(req, reply);
+    if (reply.sent) return;
     if (!idParsed.success || !subjectId) {
       return reply.code(400).send({ error: 'INVALID_NOTIFICATION_REQUEST' });
     }
@@ -2010,6 +2054,7 @@ export async function createServerApp(options: {
           mode: 'manual_document_import',
           actorId: 'admin_manual_curator',
         });
+        publicCache.invalidateAll();
         return reply.code(201).send(outcome);
       } catch (err) {
         return reply.code(422).send({
@@ -2037,7 +2082,9 @@ export async function createServerApp(options: {
         return reply.code(400).send({ error: 'INVALID_VERIFICATION_REQUEST' });
       }
       try {
-        return await repo.verifyOrRejectOpportunity(idParsed.data, bodyParsed.data);
+        const verified = await repo.verifyOrRejectOpportunity(idParsed.data, bodyParsed.data);
+        publicCache.invalidateAll();
+        return verified;
       } catch (err) {
         return reply.code(422).send({
           error: 'VERIFICATION_FAILED',
@@ -2065,9 +2112,11 @@ export async function createServerApp(options: {
       if (!source) {
         return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
       }
-      return pipeline.syncFromDraftBatch(sourceId, [], {
+      const result = await pipeline.syncFromDraftBatch(sourceId, [], {
         mode: source.accessMethod === 'manual_document' ? 'manual_document_import' : 'automated_sync',
       });
+      publicCache.invalidateAll();
+      return result;
     },
   );
 
@@ -2076,6 +2125,7 @@ export async function createServerApp(options: {
     { preHandler: requireAdmin },
     async () => {
       const transitionedCount = await repo.sweepExpiredDeadlines();
+      publicCache.invalidateAll();
       return { transitionedCount };
     },
   );
@@ -2088,7 +2138,7 @@ export async function createServerApp(options: {
     explicitFinalConfirmation: z.boolean(),
     acceptedDeclarations: z.boolean(),
     mappedFields: z
-      .record(z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
+      .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
       .default({}),
   });
 
@@ -2279,7 +2329,12 @@ export async function createServerApp(options: {
   );
 
   app.get('/api/v1/intelligence/overview', async () => {
-    return intelligenceSuite.getEnterpriseOverview();
+    const cacheKey = 'intelligence:overview';
+    const cached = publicCache.get<Awaited<ReturnType<typeof intelligenceSuite.getEnterpriseOverview>>>(cacheKey);
+    if (cached) return cached;
+    const overview = await intelligenceSuite.getEnterpriseOverview();
+    publicCache.set(cacheKey, overview);
+    return overview;
   });
 
   app.get('/api/v1/intelligence/duplicates', async () => {
@@ -2329,6 +2384,7 @@ export async function createServerApp(options: {
         similarityScore: parsed.data.similarityScore,
         details: parsed.data.reason,
       });
+      publicCache.invalidateAll();
       return {
         archived: true,
         duplicateOpportunityId: parsed.data.duplicateOpportunityId,
@@ -2378,6 +2434,7 @@ export async function createServerApp(options: {
         respectBackoff: body.respectBackoff ?? true,
         timeoutMs: body.timeoutMs ?? 4500,
       });
+      publicCache.invalidateAll();
       return {
         ...summary,
         mySchemeApi: registry.checkMySchemeApiStatus(env),
@@ -2515,9 +2572,12 @@ export async function createServerApp(options: {
           allowDuplicateFileReplay: parsed.data.allowDuplicateFileReplay,
           sourceId: parsed.data.sourceId,
         });
+        publicCache.invalidateAll();
         return { totalFiles: 1, reports: [report] };
       }
-      return intelligenceSuite.databaseIngestion.ingestAllDatasets();
+      const bulkOut = await intelligenceSuite.databaseIngestion.ingestAllDatasets();
+      publicCache.invalidateAll();
+      return bulkOut;
     },
   );
 
@@ -2526,7 +2586,9 @@ export async function createServerApp(options: {
     { preHandler: requireAdmin },
     async (req) => {
       const performNetwork = Boolean((req.body as { performNetworkHeadCheck?: boolean })?.performNetworkHeadCheck);
-      return intelligenceSuite.runFullMaintenanceSweep({ performNetworkHeadCheck: performNetwork });
+      const sweepOut = await intelligenceSuite.runFullMaintenanceSweep({ performNetworkHeadCheck: performNetwork });
+      publicCache.invalidateAll();
+      return sweepOut;
     },
   );
 
@@ -2538,6 +2600,7 @@ export async function createServerApp(options: {
       const results = await intelligenceSuite.sourceVerification.refreshOfficialSources({
         performNetworkHeadCheck: Boolean(performNetwork),
       });
+      publicCache.invalidateAll();
       return {
         checkedAt: new Date().toISOString(),
         totalSources: results.length,
@@ -2595,6 +2658,9 @@ export async function createServerApp(options: {
   const resolveUniversalSubject = async (req: FastifyRequest): Promise<string> => {
     const user = await resolveOptionalUser(req);
     if (user) return user.syncSubjectId;
+    if (requireVerifiedSession) {
+      return crypto.randomUUID();
+    }
     const rawHeader = req.headers['x-sync-subject-id'];
     if (typeof rawHeader === 'string' && z.string().uuid().safeParse(rawHeader).success) {
       return rawHeader;
@@ -2683,7 +2749,20 @@ export async function createServerApp(options: {
       if (!parsed.success) {
         return reply.code(400).send({ error: 'INVALID_TOOL_REQUEST', issues: parsed.error.issues });
       }
-      const subjectId = await resolveUniversalSubject(req);
+      const userTools = new Set([
+        'saveScholarship',
+        'createReminder',
+        'updateApplicationProgress',
+        'getSavedApplications',
+      ]);
+      let subjectId: string;
+      if (requireVerifiedSession && userTools.has(parsed.data.toolName)) {
+        const owner = await resolveOwnedSubject(req, reply);
+        if (!owner) return;
+        subjectId = owner.syncSubjectId;
+      } else {
+        subjectId = await resolveUniversalSubject(req);
+      }
       return universalOrchestrator.getToolRegistry().execute({
         toolName: parsed.data.toolName,
         args: parsed.data.args,
@@ -2722,8 +2801,15 @@ export async function createServerApp(options: {
     };
   });
 
-  app.get('/api/v1/universal/history', async (req) => {
-    const subjectId = await resolveUniversalSubject(req);
+  app.get('/api/v1/universal/history', async (req, reply) => {
+    let subjectId: string;
+    if (requireVerifiedSession) {
+      const owner = await resolveOwnedSubject(req, reply);
+      if (!owner) return;
+      subjectId = owner.syncSubjectId;
+    } else {
+      subjectId = await resolveUniversalSubject(req);
+    }
     const res = await db.query<{
       session_id: string;
       detected_intent: string;
@@ -2971,65 +3057,76 @@ export async function createServerApp(options: {
     }
   });
 
-  app.post('/api/v1/gemini/research', async (req, reply) => {
-    const parsed = z
-      .object({
-        query: z.string().min(2).max(600),
-        regionCode: z.string().max(16).optional(),
-        syncSubjectId: z.string().uuid().optional(),
-        aiConsentGranted: z.boolean().default(false),
-      })
-      .safeParse(req.body ?? {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: 'INVALID_RESEARCH_QUERY', issues: parsed.error.issues });
-    }
-    const subjectId = parsed.data.syncSubjectId ?? (await resolveUniversalSubject(req));
-    return geminiResearchAgent.researchQuery({
-      traceId: `res_${Date.now()}`,
-      query: parsed.data.query,
-      syncSubjectId: subjectId,
-      regionCode: parsed.data.regionCode,
-      aiConsentGranted: parsed.data.aiConsentGranted,
-    });
-  });
-
-  app.post('/api/v1/gemini/eligibility-explain', async (req, reply) => {
-    const parsed = z
-      .object({
-        opportunityId: z.string().uuid(),
-        profile: z.record(z.unknown()).default({}),
-        availableDocTypes: z.array(z.string()).default([]),
-        language: z.enum(['en', 'ta']).default('en'),
-        aiConsentGranted: z.boolean().default(false),
-      })
-      .safeParse(req.body ?? {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: 'INVALID_ELIGIBILITY_REQUEST', issues: parsed.error.issues });
-    }
-    const optionalUser = await resolveOptionalUser(req);
-    let effectiveProfile = parsed.data.profile;
-    let effectiveDocs = parsed.data.availableDocTypes;
-    if (optionalUser?.syncSubjectId && Object.keys(effectiveProfile).length === 0) {
-      const dbSig = await eligibilityRepo.loadStudentSignalsFromDb(optionalUser.syncSubjectId);
-      if (dbSig.found) {
-        effectiveProfile = dbSig.profile;
-        if (effectiveDocs.length === 0) effectiveDocs = dbSig.availableDocTypes;
+  app.post(
+    '/api/v1/gemini/research',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const parsed = z
+        .object({
+          query: z.string().min(2).max(600),
+          regionCode: z.string().max(16).optional(),
+          syncSubjectId: z.string().uuid().optional(),
+          aiConsentGranted: z.boolean().default(false),
+        })
+        .safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'INVALID_RESEARCH_QUERY', issues: parsed.error.issues });
       }
-    }
-    const out = await geminiEligibilityAgent.explainEligibility({
-      traceId: `elig_${Date.now()}`,
-      opportunityId: parsed.data.opportunityId,
-      profile: effectiveProfile,
-      availableDocTypes: effectiveDocs,
-      syncSubjectId: optionalUser?.syncSubjectId,
-      language: parsed.data.language,
-      aiConsentGranted: parsed.data.aiConsentGranted,
-    });
-    if (!out) {
-      return reply.code(404).send({ error: 'OPPORTUNITY_NOT_FOUND' });
-    }
-    return out;
-  });
+      const optionalUser = await resolveOptionalUser(req);
+      const subjectId = requireVerifiedSession
+        ? (optionalUser?.syncSubjectId ?? crypto.randomUUID())
+        : (parsed.data.syncSubjectId ?? (await resolveUniversalSubject(req)));
+      return geminiResearchAgent.researchQuery({
+        traceId: `res_${Date.now()}`,
+        query: parsed.data.query,
+        syncSubjectId: subjectId,
+        regionCode: parsed.data.regionCode,
+        aiConsentGranted: parsed.data.aiConsentGranted,
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/gemini/eligibility-explain',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const parsed = z
+        .object({
+          opportunityId: z.string().uuid(),
+          profile: z.record(z.string(), z.unknown()).default({}),
+          availableDocTypes: z.array(z.string()).default([]),
+          language: z.enum(['en', 'ta']).default('en'),
+          aiConsentGranted: z.boolean().default(false),
+        })
+        .safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'INVALID_ELIGIBILITY_REQUEST', issues: parsed.error.issues });
+      }
+      const optionalUser = await resolveOptionalUser(req);
+      let effectiveProfile = parsed.data.profile;
+      let effectiveDocs = parsed.data.availableDocTypes;
+      if (optionalUser?.syncSubjectId && Object.keys(effectiveProfile).length === 0) {
+        const dbSig = await eligibilityRepo.loadStudentSignalsFromDb(optionalUser.syncSubjectId);
+        if (dbSig.found) {
+          effectiveProfile = dbSig.profile;
+          if (effectiveDocs.length === 0) effectiveDocs = dbSig.availableDocTypes;
+        }
+      }
+      const out = await geminiEligibilityAgent.explainEligibility({
+        traceId: `elig_${Date.now()}`,
+        opportunityId: parsed.data.opportunityId,
+        profile: effectiveProfile,
+        availableDocTypes: effectiveDocs,
+        syncSubjectId: optionalUser?.syncSubjectId,
+        language: parsed.data.language,
+        aiConsentGranted: parsed.data.aiConsentGranted,
+      });
+      if (!out) {
+        return reply.code(404).send({ error: 'OPPORTUNITY_NOT_FOUND' });
+      }
+      return out;
+    },
+  );
 
   // Stage 6 Complete Gemini Intelligence Platform Routes (Unified Single Provider)
   app.get('/api/v1/gemini/agents', async () => {
@@ -3127,7 +3224,7 @@ export async function createServerApp(options: {
     byteSize: z.number().int().min(0).max(50 * 1024 * 1024),
     issuedAtIso: z.string().nullable().optional(),
     expiresAtIso: z.string().nullable().optional(),
-    extractedFields: z.record(z.union([z.string(), z.number(), z.boolean(), z.null()])).default({}),
+    extractedFields: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).default({}),
     extractionSource: z.string().max(48).default('manual'),
     ocrConfidence: z.number().min(0).max(1).default(1),
     userConfirmed: z.boolean(),
@@ -3145,6 +3242,12 @@ export async function createServerApp(options: {
       });
     }
     const optionalUser = await resolveOptionalUser(req);
+    let effectiveSubjectId = parsed.data.syncSubjectId;
+    if (requireVerifiedSession) {
+      const owner = await resolveOwnedSubject(req, reply, parsed.data.syncSubjectId);
+      if (!owner) return;
+      effectiveSubjectId = owner.syncSubjectId;
+    }
     const d = parsed.data;
     const inserted = await db.query<{ doc_id: string }>(
       `INSERT INTO student_document_metadata (
@@ -3154,7 +3257,7 @@ export async function createServerApp(options: {
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, $8::jsonb, TRUE, NOW(), $9, $10)
        RETURNING doc_id`,
       [
-        d.syncSubjectId,
+        effectiveSubjectId,
         optionalUser?.userId ?? null,
         d.docType,
         d.mimeType,
@@ -3290,7 +3393,7 @@ export async function createServerApp(options: {
     const bodyParsed = z
       .object({
         docType: z.string().min(2).max(64).optional(),
-        confirmedFields: z.record(z.union([z.string(), z.number(), z.boolean(), z.null()])).default({}),
+        confirmedFields: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).default({}),
         expiresAtIso: z.string().nullable().optional(),
       })
       .safeParse(req.body ?? {});
@@ -3432,7 +3535,7 @@ export async function createServerApp(options: {
           aiConsentGranted: z.boolean().default(true),
           customGoalsNote: z.string().max(500).optional(),
           existingAnswers: z
-            .record(z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
+            .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
             .optional(),
         })
         .safeParse(req.body ?? {});
@@ -3477,7 +3580,7 @@ export async function createServerApp(options: {
           personalStatement: z.string().max(5000).optional(),
           applicationDescription: z.string().max(2000).optional(),
           formAnswers: z
-            .record(z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
+            .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
             .optional(),
           checklistItems: z
             .array(
@@ -3491,7 +3594,7 @@ export async function createServerApp(options: {
             .optional(),
           missingInfoDetected: z.array(z.string()).optional(),
         }),
-        aiAssistanceNotes: z.record(z.unknown()).nullable().optional(),
+        aiAssistanceNotes: z.record(z.string(), z.unknown()).nullable().optional(),
       })
       .safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -3532,7 +3635,7 @@ export async function createServerApp(options: {
         reviewedPersonalStatement: z.string().max(5000).optional(),
         reviewedApplicationDescription: z.string().max(2000).optional(),
         reviewedFormAnswers: z
-          .record(z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
+          .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
           .optional(),
       })
       .safeParse(req.body ?? {});
@@ -3575,7 +3678,7 @@ export async function createServerApp(options: {
           explicitFinalConfirmation: z.boolean(),
           acceptedDeclarations: z.boolean(),
           mappedFields: z
-            .record(z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
+            .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
             .default({}),
         })
         .safeParse(req.body ?? {});
@@ -3704,7 +3807,8 @@ export async function createServerApp(options: {
   // =========================================================================
   app.post('/api/v1/notifications/:notificationId/dismiss', async (req, reply) => {
     const idParsed = z.string().uuid().safeParse((req.params as { notificationId: string }).notificationId);
-    const subjectId = await resolveNotificationSubject(req);
+    const subjectId = await resolveNotificationSubject(req, reply);
+    if (reply.sent) return;
     if (!idParsed.success || !subjectId) {
       return reply.code(400).send({ error: 'INVALID_NOTIFICATION_REQUEST' });
     }

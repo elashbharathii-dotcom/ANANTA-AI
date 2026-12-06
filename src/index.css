@@ -96,8 +96,8 @@ body {
 }
 
 .promo-gradient-card {
-  background: linear-gradient(135deg, #648BFF 0%, #7C6DFB 52%, #A684FE 100%);
-  box-shadow: 0 14px 30px rgba(100, 139, 255, 0.28);
+  background: linear-gradient(135deg, #1E40AF 0%, #4338CA 52%, #5B21B6 100%);
+  box-shadow: 0 14px 30px rgba(30, 64, 175, 0.28);
   color: #FFFFFF;
 }
 

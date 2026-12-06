@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -26,6 +26,7 @@ import {
   resetPasswordWithTokenAccount,
 } from '../agents/remoteCatalogClient';
 import type { AuthUser } from '../domain/schemas';
+import { useAccessibleModal } from './hooks/useAccessibleModal';
 import { Button } from './primitives/Button';
 import { StatusBadge } from './primitives/StatusBadge';
 
@@ -77,15 +78,13 @@ export function AuthModal({
   const [googleStatusNote, setGoogleStatusNote] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deletePhrase, setDeletePhrase] = useState('');
+  const dialogContainerRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  useAccessibleModal({
+    open,
+    onClose,
+    containerRef: dialogContainerRef,
+  });
 
   useEffect(() => {
     if (!open || currentUser) return;
@@ -294,7 +293,10 @@ export function AuthModal({
       aria-labelledby="auth-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/35 p-4 backdrop-blur-md"
     >
-      <div className="glass-strip relative my-auto w-full max-w-lg rounded-[26px] border border-white/80 bg-white/88 p-6 shadow-[0_24px_64px_rgba(15,23,42,0.18)] backdrop-blur-2xl">
+      <div
+        ref={dialogContainerRef}
+        className="glass-strip relative my-auto w-full max-w-lg rounded-[26px] border border-white/80 bg-white/88 p-6 shadow-[0_24px_64px_rgba(15,23,42,0.18)] backdrop-blur-2xl"
+      >
         {/* Top Branding & Close Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">
@@ -306,7 +308,7 @@ export function AuthModal({
                 <span className="text-[11px] font-bold tracking-[0.14em] text-[#2563EB] uppercase">
                   ANANTA AI
                 </span>
-                <span className="text-[11px] font-medium text-slate-400">
+                <span className="text-[11px] font-medium text-slate-600">
                   Dream • Discover • Achieve
                 </span>
               </div>

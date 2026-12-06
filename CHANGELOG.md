@@ -2,6 +2,15 @@
 
 All notable changes to **ANANTA AI** follow [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-06
+
+### Added & Changed
+- **Production Vercel + Render Integration**: Added `.env.production`, centralized `src/config/api.ts` (`apiUrl`, HTML-response guard, `checkBackendHealth`), non-HTML `/api/v1/*` Vercel rewrites + HTTP CSP headers (`vercel.json`), strict Render CORS origin matching (`https://ananta-ai-xi.vercel.app`), and saved-scholarship remote sync (`App.tsx`, `remoteCatalogClient.ts`).
+- **Security Hardening**: Upgraded backend `zod` to `4.6.7` (resolving High CVE `GHSA-mrhx-c7xc-m3w5`, 0 production vulnerabilities across root & server), enforced `REQUIRE_SESSION_AUTH` on notification, profile, Universal tool/history, and document metadata confirmation endpoints, added `server/src/app/errorHandling.ts` 5xx sanitization, and added rate limits on Gemini research/explainability routes.
+- **Performance & Code Splitting**: Configured `vite.config.ts` vendor `manualChunks` + `React.lazy()`/`Suspense` across secondary views & modals (`index` main chunk reduced from `1,053.26 kB` to `359.35 kB` raw / `107.15 kB` gzip), enabled `@fastify/compress` (`gzip`) and `server/src/app/publicResponseCache.ts`, and coalesced duplicate startup/Gemini status requests.
+- **WCAG 2.2 AA Accessibility & Static Quality**: Added `eslint.config.mjs` (`@typescript-eslint` + `eslint-plugin-jsx-a11y`), reusable `useAccessibleModal` focus-trap hook, fixed contrast (`--color-fg-muted`, `.promo-gradient-card`, `ScholarshipCard`, `text-slate-400`), added `htmlFor`/`id` bindings on Stage 8 draft inputs, and added `tests/accessibility.test.tsx` (`axe-core`).
+- **Coverage & Traceability Docs**: Enabled V8 coverage (`test:coverage` scripts), added `server/tests/phase3SecurityAndPerformance.test.ts`, updated `README.md`, and created `docs/ANANTA_AI_EVALUATION_AUDIT.md`, `docs/PROBLEM_STATEMENT_ALIGNMENT.md`, and `docs/FINAL_EVALUATION_REPORT.md`.
+
 ## [1.0.0-hackathon.1] - 2026-12-05
 
 ### Added

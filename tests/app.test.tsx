@@ -26,11 +26,14 @@ describe('ANANTA AI Discovery & Continuity Shell', () => {
     // Navigate to full Discover catalog view from sidebar / CTA
     fireEvent.click(screen.getAllByRole('button', { name: /^Discover$/i })[0]!);
 
-    await waitFor(() => {
-      expect(
-        screen.getByRole('heading', { name: /Browse by Opportunity Type/i }),
-      ).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole('heading', { name: /Browse by Opportunity Type/i }),
+        ).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
 
     // Open Detail Page for first opportunity
     const viewButtons = await screen.findAllByRole('button', {
@@ -38,11 +41,14 @@ describe('ANANTA AI Discovery & Continuity Shell', () => {
     });
     fireEvent.click(viewButtons[0]!);
 
-    await waitFor(() => {
-      expect(
-        screen.getByRole('button', { name: /Back to Opportunity Discovery/i }),
-      ).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole('button', { name: /Back to Opportunity Discovery/i }),
+        ).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
 
     // Switch to Tamil language and verify translated label
     fireEvent.click(
@@ -66,7 +72,7 @@ describe('ANANTA AI Discovery & Continuity Shell', () => {
     // Open Guided Assistant drawer and close with Escape
     fireEvent.click(screen.getByRole('button', { name: /Guided Assistant/i }));
     expect(
-      screen.getByRole('dialog', { name: /Application Assistance/i }),
+      await screen.findByRole('dialog', { name: /Application Assistance/i }),
     ).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -75,5 +81,5 @@ describe('ANANTA AI Discovery & Continuity Shell', () => {
         screen.queryByRole('dialog', { name: /Application Assistance/i }),
       ).not.toBeInTheDocument();
     });
-  });
+  }, 15000);
 });
