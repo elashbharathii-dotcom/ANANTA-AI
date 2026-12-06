@@ -85,7 +85,7 @@ export class AuthService {
 
     const corsList = (options?.corsOrigin ?? 'http://localhost:5173')
       .split(',')
-      .map((s) => s.trim())
+      .map((s) => s.trim().replace(/\/+$/, ''))
       .filter(Boolean);
     const corsFallback = corsList[0] ?? 'http://localhost:5173';
     this.defaultRedirectUri = (options?.googleRedirectUri ?? '').trim() || corsFallback;
@@ -94,6 +94,7 @@ export class AuthService {
     const candidates = [
       this.defaultRedirectUri,
       ...corsList,
+      ...(this.nodeEnv === 'production' ? ['https://ananta-ai-xi.vercel.app'] : []),
       'http://localhost:5173',
       'http://127.0.0.1:5173',
       'http://localhost:4173',

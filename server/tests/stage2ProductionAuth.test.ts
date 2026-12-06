@@ -335,4 +335,44 @@ describe('Stage 2 — Production Google Auth, Roles, Redirect Validation, Global
       await strictApp.close();
     }
   });
+
+  it('allows Vercel frontend origin https://ananta-ai-xi.vercel.app in production CORS and preflight', async () => {
+    const env = loadEnv();
+    const prodApp = await createServerApp({
+      db,
+      env: {
+        ...env,
+        NODE_ENV: 'production',
+        AUTH_SECRET: 'production_stage2_cors_secret_key_min_32_chars_long',
+        ADMIN_API_TOKEN: ADMIN_TOKEN,
+        CORS_ORIGIN: 'https://ananta-ai-xi.vercel.app/',
+        GOOGLE_REDIRECT_URI: 'https://ananta-ai-xi.vercel.app',
+      },
+      supabaseAuthClient: null,
+      logger: false,
+    });
+    try {
+      const preflight = await prodApp.inject({
+        method: 'OPTIONS',
+        url: '/api/v1/opportunities',
+        headers: {
+          origin: 'https://ananta-ai-xi.vercel.app',
+          'access-control-request-method': 'GET',
+          'access-control-request-headers': 'authorization,content-type',
+        },
+      });
+      expect(preflight.statusCode).toBe(204);
+      expect(preflight.headers['access-control-allow-origin']).toBe('https://ananta-ai-xi.vercel.app');
+
+      const healthRes = await prodApp.inject({
+        method: 'GET',
+        url: '/api/v1/health',
+        headers: { origin: 'https://ananta-ai-xi.vercel.app' },
+      });
+      expect(healthRes.statusCode).toBe(200);
+      expect(healthRes.headers['access-control-allow-origin']).toBe('https://ananta-ai-xi.vercel.app');
+    } finally {
+      await prodApp.close();
+    }
+  });
 });

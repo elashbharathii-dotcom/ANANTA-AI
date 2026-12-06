@@ -106,12 +106,32 @@ export async function createServerApp(options: {
     contentSecurityPolicy: false, // JSON API server; frontend serves HTML CSP
   });
 
-  const allowedOrigins = env.CORS_ORIGIN.split(',')
-    .map((s) => s.trim())
+  const configuredOrigins = env.CORS_ORIGIN.split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean);
+  const allowedOriginSet = new Set<string>(configuredOrigins);
+  if (env.NODE_ENV === 'production') {
+    allowedOriginSet.add('https://ananta-ai-xi.vercel.app');
+  }
   await app.register(cors, {
-    origin: allowedOrigins.length ? allowedOrigins : false,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    origin: (origin, cb) => {
+      if (!origin) return cb(null, true);
+      const normalized = origin.trim().replace(/\/+$/, '');
+      if (allowedOriginSet.has(normalized)) {
+        return cb(null, true);
+      }
+      return cb(null, false);
+    },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Sync-Subject-Id',
+      'X-Admin-Token',
+      'Accept',
+    ],
+    credentials: true,
+    maxAge: 86400,
   });
 
   await app.register(rateLimit, {
