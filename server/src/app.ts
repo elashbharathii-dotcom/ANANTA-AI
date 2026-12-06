@@ -3210,7 +3210,9 @@ export async function createServerApp(options: {
         opportunityId: parsed.data.opportunityId,
         compareOpportunityIds: parsed.data.compareOpportunityIds,
         regionCode: parsed.data.regionCode,
-        syncSubjectId: optionalUser?.syncSubjectId ?? headerSubject ?? undefined,
+        syncSubjectId: requireVerifiedSession
+          ? optionalUser?.syncSubjectId
+          : (optionalUser?.syncSubjectId ?? headerSubject ?? undefined),
         language: parsed.data.language,
         aiConsentGranted: parsed.data.aiConsentGranted,
       });

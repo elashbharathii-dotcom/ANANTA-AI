@@ -412,6 +412,7 @@ export function UniversalIntelligenceWorkspace({
           <input
             ref={fileInputRef}
             type="file"
+            aria-label="Upload supporting files or images"
             multiple
             accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp"
             onChange={(e) => void handleFilePick(e.target.files)}
