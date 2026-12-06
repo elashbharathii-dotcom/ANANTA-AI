@@ -1,3 +1,4 @@
+import { apiUrl } from '../config/api';
 import type {
   ApplicationDraft,
   ApplicationSubmissionRecord,
@@ -112,7 +113,7 @@ export async function confirmAndExecuteScholarshipSubmission(
   // For real PostgreSQL UUID opportunities & backend-connected modes, delegate to backend executor
   if (isUuid(opportunity.id) && typeof fetch === 'function') {
     try {
-      const res = await fetch('/api/v1/submissions/execute', {
+      const res = await fetch(apiUrl('/api/v1/submissions/execute'), {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({
@@ -293,7 +294,7 @@ export async function recordManualOfficialReceipt(
   let serverAppId = `manual_${input.opportunity.id}_${now}`;
   if (isUuid(input.opportunity.id) && typeof fetch === 'function') {
     try {
-      const res = await fetch('/api/v1/submissions/record-receipt', {
+      const res = await fetch(apiUrl('/api/v1/submissions/record-receipt'), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({

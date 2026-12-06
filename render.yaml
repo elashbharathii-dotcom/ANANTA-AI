@@ -15,7 +15,9 @@ services:
       - key: PORT
         value: "8787"
       - key: CORS_ORIGIN
-        sync: false
+        value: https://ananta-ai-xi.vercel.app
+      - key: REQUIRE_SESSION_AUTH
+        value: auto
       - key: DATABASE_URL
         sync: false
       - key: SUPABASE_URL

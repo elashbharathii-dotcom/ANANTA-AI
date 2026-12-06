@@ -26,6 +26,7 @@ import {
   recordStage8SubmissionEvidence,
   saveStage8ApplicationDraft,
 } from '../agents/remoteCatalogClient';
+import { apiUrl } from '../config/api';
 import type { PrepareDraftResult } from '../agents/assistanceAgent';
 import type {
   AttributeValue,
@@ -85,7 +86,7 @@ function reportZeroPiiTelemetry(
   integrationMode?: Opportunity['integrationMode'],
 ) {
   if (!/^[0-9a-f-]{36}$/i.test(opportunityId) || typeof fetch !== 'function') return;
-  void fetch('/api/v1/telemetry/events', {
+  void fetch(apiUrl('/api/v1/telemetry/events'), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({

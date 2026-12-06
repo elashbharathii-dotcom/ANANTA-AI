@@ -230,10 +230,13 @@ export function AppSidebar({
                   ? 'bg-[#10B981]'
                   : backendStatus === 'checking'
                     ? 'bg-amber-400 animate-pulse'
-                    : 'bg-slate-400'
+                    : 'bg-rose-500'
               }`}
             />
             {seeded ? 'Local-First Vault Ready' : 'Initializing Vault…'}
+            <span className="sr-only sm:not-sr-only text-[9px] text-[#60718F]">
+              ({backendStatus === 'connected' ? 'API Live' : backendStatus === 'checking' ? 'API…' : 'API Offline'})
+            </span>
           </span>
           <button
             type="button"

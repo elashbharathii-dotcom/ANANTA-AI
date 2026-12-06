@@ -3,6 +3,7 @@ import {
   fetchVerifiedCatalogFromBackend,
   queryRemoteDiscovery,
 } from '../src/agents/remoteCatalogClient';
+import { apiUrl, safeParseJsonResponse } from '../src/config/api';
 import { createSeedOpportunities } from '../src/domain/seed';
 
 describe('Frontend Remote Catalog & Discovery Client', () => {
@@ -56,5 +57,31 @@ describe('Frontend Remote Catalog & Discovery Client', () => {
     const offline = await fetchVerifiedCatalogFromBackend();
     expect(offline.available).toBe(false);
     expect(offline.items).toHaveLength(0);
+  });
+
+  it('rejects text/html SPA fallback responses instead of misparsing index.html as JSON', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response('<!doctype html><html><body>SPA</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        }),
+      ),
+    );
+    const res = await fetchVerifiedCatalogFromBackend();
+    expect(res.available).toBe(false);
+    expect(res.error).toContain('HTML');
+
+    await expect(
+      safeParseJsonResponse(
+        new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        }),
+      ),
+    ).rejects.toThrow(/API_HTML_RESPONSE/);
+
+    expect(apiUrl('api/v1/opportunities')).toBe('/api/v1/opportunities');
   });
 });

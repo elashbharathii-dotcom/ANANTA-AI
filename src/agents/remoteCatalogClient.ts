@@ -6,6 +6,7 @@ import {
   type Opportunity,
   type OpportunityCategory,
 } from '../domain/schemas';
+import { apiUrl, isHtmlContentType, safeParseJsonResponse } from '../config/api';
 import { scrubFreeTextPii } from '../engine/privacyGate';
 import type { DeadlineFilter } from './discoveryAgent';
 
@@ -34,16 +35,22 @@ export interface RemoteDiscoveryResponse {
 
 export async function fetchVerifiedCatalogFromBackend(
   limit = 1000,
-): Promise<{ available: boolean; items: Opportunity[] }> {
+): Promise<{ available: boolean; items: Opportunity[]; error?: string }> {
   try {
-    const res = await fetch(`/api/v1/opportunities?limit=${limit}`, {
+    const res = await fetch(apiUrl(`/api/v1/opportunities?limit=${limit}`), {
       method: 'GET',
       headers: { accept: 'application/json' },
     });
-    if (!res.ok) {
-      return { available: false, items: [] };
+    if (!res.ok || isHtmlContentType(res)) {
+      return {
+        available: false,
+        items: [],
+        error: isHtmlContentType(res)
+          ? 'API returned HTML instead of JSON.'
+          : `HTTP ${res.status}`,
+      };
     }
-    const body = (await res.json()) as { items?: unknown[] };
+    const body = await safeParseJsonResponse<{ items?: unknown[] }>(res);
     const validated: Opportunity[] = [];
     for (const raw of Array.isArray(body.items) ? body.items : []) {
       const parsed = OpportunitySchema.safeParse(raw);
@@ -52,8 +59,12 @@ export async function fetchVerifiedCatalogFromBackend(
       }
     }
     return { available: true, items: validated };
-  } catch {
-    return { available: false, items: [] };
+  } catch (err) {
+    return {
+      available: false,
+      items: [],
+      error: err instanceof Error ? err.message : 'Backend unreachable',
+    };
   }
 }
 
@@ -78,7 +89,7 @@ export async function queryRemoteDiscovery(input: {
 }): Promise<RemoteDiscoveryResponse> {
   const { cleaned } = scrubFreeTextPii(input.query);
   try {
-    const res = await fetch('/api/v1/discovery/query', {
+    const res = await fetch(apiUrl('/api/v1/discovery/query'), {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -110,11 +121,11 @@ export async function queryRemoteDiscovery(input: {
       }),
     });
 
-    if (!res.ok) {
+    if (!res.ok || isHtmlContentType(res)) {
       return { available: false, results: [] };
     }
 
-    const json = (await res.json()) as {
+    const json = await safeParseJsonResponse<{
       traceId?: string;
       executionMode?: RemoteDiscoveryResponse['executionMode'];
       data?: {
@@ -126,7 +137,7 @@ export async function queryRemoteDiscovery(input: {
         }>;
         emptyStateGuidance?: RemoteDiscoveryResponse['emptyStateGuidance'];
       };
-    };
+    }>(res);
 
     const validatedResults: RemoteDiscoveryMatch[] = [];
     for (const row of json.data?.results ?? []) {
@@ -266,7 +277,8 @@ export async function authenticatedFetch(
     headers.set('authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(input, { ...init, headers });
+  const targetUrl = apiUrl(input);
+  const res = await fetch(targetUrl, { ...init, headers });
   if (res.status !== 401 || !token) {
     return res;
   }
@@ -279,7 +291,7 @@ export async function authenticatedFetch(
       activeAuthHandlers.onRefreshed?.(refreshed);
       const retryHeaders = new Headers(init.headers ?? {});
       retryHeaders.set('authorization', `Bearer ${refreshed.token}`);
-      return fetch(input, { ...init, headers: retryHeaders });
+      return fetch(targetUrl, { ...init, headers: retryHeaders });
     }
   }
 
@@ -296,7 +308,7 @@ export async function registerAccount(input: {
   acceptedTermsAndPrivacy?: boolean;
 }): Promise<{ ok: true; data: AuthSessionResponse } | { ok: false; error: string }> {
   try {
-    const res = await fetch('/api/v1/auth/register', {
+    const res = await fetch(apiUrl('/api/v1/auth/register'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(input),
@@ -327,7 +339,7 @@ export async function loginAccount(input: {
   password: string;
 }): Promise<{ ok: true; data: AuthSessionResponse } | { ok: false; error: string }> {
   try {
-    const res = await fetch('/api/v1/auth/login', {
+    const res = await fetch(apiUrl('/api/v1/auth/login'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(input),
@@ -359,7 +371,7 @@ export async function fetchGoogleOAuthUrl(redirectTo?: string): Promise<{
 }> {
   try {
     const q = redirectTo ? `?redirectTo=${encodeURIComponent(redirectTo)}` : '';
-    const res = await fetch(`/api/v1/auth/google/url${q}`, {
+    const res = await fetch(apiUrl(`/api/v1/auth/google/url${q}`), {
       headers: { accept: 'application/json' },
     });
     if (!res.ok) return { available: false, url: null, reason: 'Google OAuth endpoint unavailable.' };
@@ -375,7 +387,7 @@ export async function exchangeGoogleOAuthSession(input: {
   refreshToken?: string;
 }): Promise<{ ok: true; data: AuthSessionResponse } | { ok: false; error: string }> {
   try {
-    const res = await fetch('/api/v1/auth/google/exchange', {
+    const res = await fetch(apiUrl('/api/v1/auth/google/exchange'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(input),
@@ -402,7 +414,7 @@ export async function exchangeGoogleOAuthSession(input: {
 
 export async function refreshAuthSession(refreshToken: string): Promise<AuthSessionResponse | null> {
   try {
-    const res = await fetch('/api/v1/auth/refresh', {
+    const res = await fetch(apiUrl('/api/v1/auth/refresh'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ refreshToken }),
@@ -426,7 +438,7 @@ export async function fetchGoogleAuthStatus(): Promise<{
   allowedRedirectOrigins?: string[];
 } | null> {
   try {
-    const res = await fetch('/api/v1/auth/google/status', {
+    const res = await fetch(apiUrl('/api/v1/auth/google/status'), {
       headers: { accept: 'application/json' },
     });
     if (!res.ok) return null;
@@ -447,7 +459,7 @@ export async function fetchGoogleAuthStatus(): Promise<{
 export async function logoutAccount(token: string | null): Promise<void> {
   if (!token) return;
   try {
-    await fetch('/api/v1/auth/logout', {
+    await fetch(apiUrl('/api/v1/auth/logout'), {
       method: 'POST',
       headers: { authorization: `Bearer ${token}` },
     });
@@ -665,7 +677,7 @@ export async function sendAssistantChatTurn(input: {
     if (input.token) headers.authorization = `Bearer ${input.token}`;
     if (input.syncSubjectId) headers['x-sync-subject-id'] = input.syncSubjectId;
 
-    const res = await fetch('/api/v1/assistant/chat', {
+    const res = await fetch(apiUrl('/api/v1/assistant/chat'), {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -789,11 +801,11 @@ export async function fetchEnterpriseIntelligenceOverview(): Promise<{
   data: EnterpriseIntelligenceOverviewDTO | null;
 }> {
   try {
-    const res = await fetch('/api/v1/intelligence/overview', {
+    const res = await fetch(apiUrl('/api/v1/intelligence/overview'), {
       headers: { accept: 'application/json' },
     });
-    if (!res.ok) return { available: false, data: null };
-    return { available: true, data: (await res.json()) as EnterpriseIntelligenceOverviewDTO };
+    if (!res.ok || isHtmlContentType(res)) return { available: false, data: null };
+    return { available: true, data: await safeParseJsonResponse<EnterpriseIntelligenceOverviewDTO>(res) };
   } catch {
     return { available: false, data: null };
   }
@@ -812,10 +824,10 @@ export async function fetchRecentOpportunityChanges(): Promise<
   }>
 > {
   try {
-    const res = await fetch('/api/v1/intelligence/changes', {
+    const res = await fetch(apiUrl('/api/v1/intelligence/changes'), {
       headers: { accept: 'application/json' },
     });
-    if (!res.ok) return [];
+    if (!res.ok || isHtmlContentType(res)) return [];
     const json = (await res.json()) as {
       changes?: Array<{
         change_id: string;
@@ -842,10 +854,10 @@ export async function fetchDuplicateClusters(): Promise<
   }>
 > {
   try {
-    const res = await fetch('/api/v1/intelligence/duplicates', {
+    const res = await fetch(apiUrl('/api/v1/intelligence/duplicates'), {
       headers: { accept: 'application/json' },
     });
-    if (!res.ok) return [];
+    if (!res.ok || isHtmlContentType(res)) return [];
     const json = (await res.json()) as {
       clusters?: Array<{
         normalizedKey: string;
@@ -865,7 +877,7 @@ export async function requestPasswordResetAccount(email: string): Promise<{
   resetTokenPreview?: string;
 }> {
   try {
-    const res = await fetch('/api/v1/auth/request-reset', {
+    const res = await fetch(apiUrl('/api/v1/auth/request-reset'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ email: email.trim() }),
@@ -890,7 +902,7 @@ export async function resetPasswordWithTokenAccount(input: {
   newPassword: string;
 }): Promise<{ ok: boolean; error?: string }> {
   try {
-    const res = await fetch('/api/v1/auth/reset-password', {
+    const res = await fetch(apiUrl('/api/v1/auth/reset-password'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(input),
@@ -1289,7 +1301,7 @@ export async function extractDocumentMetadataRemote(input: {
   };
 }> {
   try {
-    const res = await fetch('/api/v1/documents/extract-metadata', {
+    const res = await fetch(apiUrl('/api/v1/documents/extract-metadata'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(input),
@@ -1391,11 +1403,11 @@ export async function fetchGeminiStatus(
     if (probe) params.set('probe', 'true');
     if (refresh) params.set('refresh', 'true');
     const qs = params.toString();
-    const res = await fetch(`/api/v1/gemini/status${qs ? `?${qs}` : ''}`, {
+    const res = await fetch(apiUrl(`/api/v1/gemini/status${qs ? `?${qs}` : ''}`), {
       headers: { accept: 'application/json' },
     });
-    if (!res.ok) return null;
-    return (await res.json()) as GeminiStatusResponse;
+    if (!res.ok || isHtmlContentType(res)) return null;
+    return safeParseJsonResponse<GeminiStatusResponse>(res);
   } catch {
     return null;
   }
@@ -1551,11 +1563,11 @@ export interface Stage6GeminiUsageSummary {
 
 export async function fetchGeminiUsageSummary(): Promise<Stage6GeminiUsageSummary | null> {
   try {
-    const res = await fetch('/api/v1/gemini/usage', {
+    const res = await fetch(apiUrl('/api/v1/gemini/usage'), {
       headers: { accept: 'application/json' },
     });
-    if (!res.ok) return null;
-    return (await res.json()) as Stage6GeminiUsageSummary;
+    if (!res.ok || isHtmlContentType(res)) return null;
+    return safeParseJsonResponse<Stage6GeminiUsageSummary>(res);
   } catch {
     return null;
   }
@@ -2414,5 +2426,66 @@ export async function updateStage8ApplicationStatus(input: {
     return { ok: true, portalStatus: body.portalStatus as string };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Status update failed.' };
+  }
+}
+
+export async function fetchSavedOpportunitiesRemote(
+  token?: string | null,
+): Promise<string[]> {
+  try {
+    const res = await authenticatedFetch(
+      '/api/v1/student/saved-opportunities',
+      { method: 'GET', headers: { accept: 'application/json' } },
+      token,
+    );
+    if (!res.ok || isHtmlContentType(res)) return [];
+    const body = await safeParseJsonResponse<{
+      items?: Array<{ opportunityId?: string; opportunity_id?: string }>;
+    }>(res);
+    return (body.items ?? [])
+      .map((i) => i.opportunityId ?? i.opportunity_id ?? '')
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveOpportunityRemote(input: {
+  opportunityId: string;
+  syncSubjectId?: string;
+  token?: string | null;
+}): Promise<boolean> {
+  try {
+    const res = await authenticatedFetch(
+      '/api/v1/student/saved-opportunities',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          syncSubjectId: input.syncSubjectId,
+          opportunityId: input.opportunityId,
+        }),
+      },
+      input.token,
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function removeSavedOpportunityRemote(input: {
+  opportunityId: string;
+  token?: string | null;
+}): Promise<boolean> {
+  try {
+    const res = await authenticatedFetch(
+      `/api/v1/student/saved-opportunities/${encodeURIComponent(input.opportunityId)}`,
+      { method: 'DELETE', headers: { accept: 'application/json' } },
+      input.token,
+    );
+    return res.ok;
+  } catch {
+    return false;
   }
 }

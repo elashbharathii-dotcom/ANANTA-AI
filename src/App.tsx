@@ -38,6 +38,7 @@ import {
   clearPersistedAuthSession,
   exchangeGoogleOAuthSession,
   fetchGeminiStatus,
+  fetchSavedOpportunitiesRemote,
   fetchStudentOnboardingProfile,
   fetchVerifiedCatalogFromBackend,
   loadPersistedAuthSession,
@@ -47,7 +48,10 @@ import {
   recordRecentlyViewedRemote,
   refreshAuthSession,
   registerAuthSessionHandlers,
+  removeSavedOpportunityRemote,
+  saveOpportunityRemote,
 } from './agents/remoteCatalogClient';
+import { apiUrl, checkBackendHealth, isHtmlContentType } from './config/api';
 import { AppSidebar, type AppRouteTab } from './ui/dashboard/AppSidebar';
 import { DashboardHeader } from './ui/dashboard/DashboardHeader';
 import { DashboardView } from './ui/dashboard/DashboardView';
@@ -182,58 +186,70 @@ export function App() {
     }, 4000);
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    void fetchGeminiStatus(true)
-      .then((status) => {
-        if (!active || !status) return;
-        const isLiveConnected =
-          typeof status.connected === 'boolean'
-            ? status.connected
-            : Boolean(status.connectivity?.connected ?? status.connectivity?.reachable ?? status.configured);
-        setGeminiActive(isLiveConnected);
-        setGeminiModelName(status.model);
+  const refreshGeminiConnection = useCallback(async () => {
+    try {
+      const status = await fetchGeminiStatus(true);
+      if (!status) return;
+      const isLiveConnected =
+        typeof status.connected === 'boolean'
+          ? status.connected
+          : Boolean(status.connectivity?.connected ?? status.connectivity?.reachable ?? status.configured);
+      setGeminiActive(isLiveConnected);
+      setGeminiModelName(status.model);
+    } catch {
+      // Keep deterministic/offline Gemini badge on network errors
+    }
+  }, []);
+
+  const syncBackendCatalog = useCallback(async () => {
+    setBackendStatus('checking');
+    const [health, remote] = await Promise.all([
+      checkBackendHealth(),
+      fetchVerifiedCatalogFromBackend(1000),
+    ]);
+    if (!remote.available && !health.ok) {
+      setBackendStatus('unavailable');
+      return;
+    }
+    setBackendStatus('connected');
+    if (health.geminiModel) setGeminiModelName(health.geminiModel);
+    void refreshGeminiConnection();
+
+    void fetch(apiUrl('/api/v1/sources'), { headers: { accept: 'application/json' } })
+      .then(async (res) => {
+        if (!res.ok || isHtmlContentType(res)) return;
+        const body = (await res.json()) as { sources?: unknown[] };
+        if (Array.isArray(body.sources) && body.sources.length > 0) {
+          setSourcesCount(body.sources.length);
+        }
       })
       .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
+
+    if (remote.items.length > 0) {
+      await db.transaction('rw', db.opportunities, async () => {
+        await db.opportunities.filter((o) => Boolean(o.isSampleFixture)).delete();
+        await db.opportunities.bulkPut(remote.items);
+      });
+    } else {
+      await queryRemoteDiscovery({
+        query: '',
+        category: 'all',
+        regionCode: 'all',
+        targetRoles: [],
+        deadlineFilter: 'all',
+      });
+    }
+  }, [refreshGeminiConnection]);
+
+  useEffect(() => {
+    void refreshGeminiConnection();
+  }, [refreshGeminiConnection]);
 
   useEffect(() => {
     void ensureDatabaseSeeded()
       .then(async () => {
         setSeeded(true);
-        const remote = await fetchVerifiedCatalogFromBackend(1000);
-        if (!remote.available) {
-          setBackendStatus('unavailable');
-          return;
-        }
-        setBackendStatus('connected');
-        void fetch('/api/v1/sources')
-          .then(async (res) => {
-            if (!res.ok) return;
-            const body = (await res.json()) as { sources?: unknown[] };
-            if (Array.isArray(body.sources) && body.sources.length > 0) {
-              setSourcesCount(body.sources.length);
-            }
-          })
-          .catch(() => {});
-        if (remote.items.length > 0) {
-          await db.transaction('rw', db.opportunities, async () => {
-            await db.opportunities.filter((o) => Boolean(o.isSampleFixture)).delete();
-            await db.opportunities.bulkPut(remote.items);
-          });
-        } else {
-          // Verify discovery endpoint health cleanly when catalog is empty
-          await queryRemoteDiscovery({
-            query: '',
-            category: 'all',
-            regionCode: 'all',
-            targetRoles: [],
-            deadlineFilter: 'all',
-          });
-        }
+        await syncBackendCatalog();
       })
       .catch((err) =>
         setGlobalError(
@@ -243,7 +259,7 @@ export function App() {
         ),
       );
     void inspectAndPersistStorage().then(setStorageHealth);
-  }, []);
+  }, [syncBackendCatalog]);
 
   useEffect(() => {
     return registerAuthSessionHandlers({
@@ -323,8 +339,8 @@ export function App() {
   useEffect(() => {
     if (!authToken) return;
     let active = true;
-    void fetch('/api/v1/auth/me', {
-      headers: { authorization: `Bearer ${authToken}` },
+    void fetch(apiUrl('/api/v1/auth/me'), {
+      headers: { authorization: `Bearer ${authToken}`, accept: 'application/json' },
     })
       .then(async (res) => {
         if (!active) return;
@@ -392,6 +408,17 @@ export function App() {
       return;
     }
     let active = true;
+    void fetchSavedOpportunitiesRemote(authToken).then(async (remoteSavedIds) => {
+      if (!active || remoteSavedIds.length === 0) return;
+      await db.transaction('rw', db.savedOpportunities, async () => {
+        for (const oppId of remoteSavedIds) {
+          const exists = await db.savedOpportunities.get(oppId);
+          if (!exists) {
+            await db.savedOpportunities.put({ opportunityId: oppId, savedAt: Date.now() });
+          }
+        }
+      });
+    });
     void fetchStudentOnboardingProfile({
       syncSubjectId: currentUser.syncSubjectId,
       token: authToken,
@@ -599,12 +626,24 @@ export function App() {
   const handleToggleSave = async (opportunityId: string) => {
     await runMutation(async () => {
       const existing = await db.savedOpportunities.get(opportunityId);
+      const isUuid = /^[0-9a-f-]{36}$/i.test(opportunityId);
       if (existing) {
         await db.savedOpportunities.delete(opportunityId);
+        if (authToken && isUuid) {
+          void removeSavedOpportunityRemote({ opportunityId, token: authToken });
+        }
         pushToast('Removed from Saved Opportunities');
       } else {
         await db.savedOpportunities.put({ opportunityId, savedAt: Date.now() });
-        pushToast('Saved opportunity locally');
+        let syncedRemotely = false;
+        if (authToken && isUuid) {
+          syncedRemotely = await saveOpportunityRemote({
+            opportunityId,
+            syncSubjectId: effectiveSyncSubjectId,
+            token: authToken,
+          });
+        }
+        pushToast(syncedRemotely ? 'Saved & synced to your account' : 'Saved opportunity locally');
       }
     });
   };
@@ -923,6 +962,24 @@ export function App() {
             </div>
           )}
 
+          {backendStatus === 'unavailable' && route.tab !== 'discover' && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-4 py-3 text-xs text-[var(--color-danger-fg)]"
+            >
+              <span>
+                <strong>Backend API Offline:</strong> Live remote synchronization could not connect. Local encrypted Vault data remains accessible.
+              </span>
+              <button
+                type="button"
+                onClick={() => void syncBackendCatalog()}
+                className="cursor-pointer rounded-lg border border-current px-3 py-1 text-xs font-semibold hover:opacity-85"
+              >
+                Retry Connection
+              </button>
+            </div>
+          )}
+
           {currentUser && needsOnboarding && route.tab !== 'roles' && (
             <div
               role="status"
@@ -1027,6 +1084,7 @@ export function App() {
                 documents={documents}
                 sourceCount={sourcesCount}
                 backendStatus={backendStatus}
+                onRetryBackend={() => void syncBackendCatalog()}
                 initialQuery={discoverInitialQuery}
                 onToggleSave={handleToggleSave}
                 onOpenDetail={(id) => void handleOpenDetail(id)}

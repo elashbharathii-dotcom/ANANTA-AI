@@ -1,3 +1,4 @@
+import { apiUrl, isHtmlContentType, safeParseJsonResponse } from '../config/api';
 import { scrubFreeTextPii } from '../engine/privacyGate';
 
 export interface UploadedUniversalFilePayload {
@@ -112,11 +113,13 @@ export async function fileToUniversalPayload(file: File): Promise<UploadedUniver
 
 export async function fetchUniversalStatus(probe = false): Promise<UniversalStatusResponse> {
   try {
-    const res = await fetch(`/api/v1/universal/status${probe ? '?probe=true' : ''}`);
-    if (!res.ok) {
+    const res = await fetch(apiUrl(`/api/v1/universal/status${probe ? '?probe=true' : ''}`), {
+      headers: { accept: 'application/json' },
+    });
+    if (!res.ok || isHtmlContentType(res)) {
       return { available: false, geminiConfigured: false, model: '', liveModel: '', tools: [], domains: [], connectivity: null };
     }
-    const json = (await res.json()) as Omit<UniversalStatusResponse, 'available'>;
+    const json = await safeParseJsonResponse<Omit<UniversalStatusResponse, 'available'>>(res);
     return { available: true, ...json };
   } catch {
     return { available: false, geminiConfigured: false, model: '', liveModel: '', tools: [], domains: [], connectivity: null };
@@ -149,7 +152,7 @@ export async function runUniversalStream(input: {
   if (input.authToken) headers.authorization = `Bearer ${input.authToken}`;
   if (input.syncSubjectId) headers['x-sync-subject-id'] = input.syncSubjectId;
 
-  const res = await fetch('/api/v1/universal/process/stream', {
+  const res = await fetch(apiUrl('/api/v1/universal/process/stream'), {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -220,13 +223,13 @@ export async function runUniversalHackathonDemo(input: {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (input.authToken) headers.authorization = `Bearer ${input.authToken}`;
   if (input.syncSubjectId) headers['x-sync-subject-id'] = input.syncSubjectId;
-  const res = await fetch('/api/v1/universal/demo', { method: 'POST', headers, body: '{}' });
+  const res = await fetch(apiUrl('/api/v1/universal/demo'), { method: 'POST', headers, body: '{}' });
   if (!res.ok) throw new Error('Hackathon sample demonstration request failed.');
-  return (await res.json()) as {
+  return safeParseJsonResponse<{
     demoBanner: string;
     demoStudent: string;
     result: UniversalProcessResult;
-  };
+  }>(res);
 }
 
 export async function executeUniversalToolAction(input: {
@@ -246,7 +249,7 @@ export async function executeUniversalToolAction(input: {
   if (input.authToken) headers.authorization = `Bearer ${input.authToken}`;
   if (input.syncSubjectId) headers['x-sync-subject-id'] = input.syncSubjectId;
 
-  const res = await fetch('/api/v1/universal/execute-tool', {
+  const res = await fetch(apiUrl('/api/v1/universal/execute-tool'), {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -257,10 +260,10 @@ export async function executeUniversalToolAction(input: {
     }),
   });
   if (!res.ok) throw new Error(`Tool "${input.toolName}" returned HTTP ${res.status}`);
-  return (await res.json()) as {
+  return safeParseJsonResponse<{
     toolName: string;
     executed: boolean;
     confirmationRequired: boolean;
     result: Record<string, unknown>;
-  };
+  }>(res);
 }

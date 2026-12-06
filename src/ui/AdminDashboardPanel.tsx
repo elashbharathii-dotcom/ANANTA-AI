@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, RefreshCw, ShieldCheck } from 'lucide-react';
+import { apiUrl } from '../config/api';
 import { Button } from './primitives/Button';
 import { StatusBadge } from './primitives/StatusBadge';
 
@@ -140,9 +141,9 @@ export function AdminDashboardPanel() {
         authorization: `Bearer ${adminToken.trim()}`,
       };
       const [res, intelRes, queueRes] = await Promise.all([
-        fetch('/api/v1/admin/dashboard', { method: 'GET', headers }),
-        fetch('/api/v1/admin/data-intelligence', { method: 'GET', headers }),
-        fetch('/api/v1/admin/verification-queue', { method: 'GET', headers }),
+        fetch(apiUrl('/api/v1/admin/dashboard'), { method: 'GET', headers }),
+        fetch(apiUrl('/api/v1/admin/data-intelligence'), { method: 'GET', headers }),
+        fetch(apiUrl('/api/v1/admin/verification-queue'), { method: 'GET', headers }),
       ]);
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { message?: string };
@@ -167,7 +168,7 @@ export function AdminDashboardPanel() {
     setActionBanner(null);
     setError(null);
     try {
-      const res = await fetch(`/api/v1/admin/opportunities/${item.id}/verify`, {
+      const res = await fetch(apiUrl(`/api/v1/admin/opportunities/${item.id}/verify`), {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -193,7 +194,7 @@ export function AdminDashboardPanel() {
     setActionBanner(null);
     setError(null);
     try {
-      const res = await fetch('/api/v1/admin/sources/sync-all', {
+      const res = await fetch(apiUrl('/api/v1/admin/sources/sync-all'), {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -221,7 +222,7 @@ export function AdminDashboardPanel() {
     setActionBanner(null);
     setError(null);
     try {
-      const res = await fetch(`/api/v1/admin/data-intelligence/${encodeURIComponent(resourceId)}/test`, {
+      const res = await fetch(apiUrl(`/api/v1/admin/data-intelligence/${encodeURIComponent(resourceId)}/test`), {
         method: 'POST',
         headers: {
           accept: 'application/json',
@@ -253,7 +254,7 @@ export function AdminDashboardPanel() {
     setActionBanner(null);
     setError(null);
     try {
-      const res = await fetch(`/api/v1/admin/data-intelligence/${encodeURIComponent(resourceId)}/sync`, {
+      const res = await fetch(apiUrl(`/api/v1/admin/data-intelligence/${encodeURIComponent(resourceId)}/sync`), {
         method: 'POST',
         headers: {
           accept: 'application/json',
@@ -288,7 +289,7 @@ export function AdminDashboardPanel() {
     setError(null);
     try {
       const res = await fetch(
-        `/api/v1/admin/data-intelligence/${encodeURIComponent(resourceId)}/history`,
+        apiUrl(`/api/v1/admin/data-intelligence/${encodeURIComponent(resourceId)}/history`),
         {
           method: 'GET',
           headers: {
@@ -313,7 +314,7 @@ export function AdminDashboardPanel() {
   const handleAskEducationStats = async () => {
     setError(null);
     try {
-      const res = await fetch('/api/v1/intelligence/education-stats/query', {
+      const res = await fetch(apiUrl('/api/v1/intelligence/education-stats/query'), {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({ question: qaQuery }),

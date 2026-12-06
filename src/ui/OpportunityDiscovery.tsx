@@ -82,6 +82,7 @@ interface OpportunityDiscoveryProps {
   documents?: DocumentIndexRecord[];
   sourceCount?: number;
   backendStatus?: 'checking' | 'connected' | 'unavailable';
+  onRetryBackend?: () => void;
   onToggleSave: (opportunityId: string) => Promise<void>;
   onOpenDetail: (opportunityId: string) => void;
   onStartTracking: (opportunityId: string) => Promise<void>;
@@ -112,6 +113,7 @@ export function OpportunityDiscovery({
   documents = [],
   sourceCount = 9,
   backendStatus = 'checking',
+  onRetryBackend,
   onToggleSave,
   onOpenDetail,
   onStartTracking,
@@ -364,17 +366,24 @@ export function OpportunityDiscovery({
       {backendStatus === 'unavailable' && (
         <div
           role="alert"
-          className="flex items-start gap-3 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] p-4 text-sm text-[var(--color-danger-fg)]"
+          className="flex flex-wrap items-start justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] p-4 text-sm text-[var(--color-danger-fg)]"
         >
-          <Info className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-          <div>
-            <p className="font-semibold">
-              Backend Opportunity Service Unavailable
-            </p>
-            <p className="mt-0.5 text-xs">
-              Live verified opportunities could not be fetched from the server. Local cached/demonstration items remain explicitly marked and are never presented as verified live opportunities. Your local encrypted Vault remains fully operational.
-            </p>
+          <div className="flex items-start gap-3">
+            <Info className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">
+                Backend Opportunity Service Unavailable
+              </p>
+              <p className="mt-0.5 text-xs">
+                Live verified opportunities could not be fetched from the server. Local cached/demonstration items remain explicitly marked and are never presented as verified live opportunities. Your local encrypted Vault remains fully operational.
+              </p>
+            </div>
           </div>
+          {onRetryBackend && (
+            <Button size="sm" variant="secondary" onClick={onRetryBackend}>
+              Retry Connection
+            </Button>
+          )}
         </div>
       )}
 

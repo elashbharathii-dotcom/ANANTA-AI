@@ -354,16 +354,27 @@ export function UniversalIntelligenceWorkspace({
                   ? `Gemini Ready (${statusInfo.model})`
                   : 'Gemini Key Not Configured (Deterministic Mode)'}
             </StatusBadge>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void handleRunHackathonDemo()}
-              disabled={processing}
-              className="rounded-full"
-            >
-              <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              Run Hackathon Sample Demo
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void fetchUniversalStatus(true).then(setStatusInfo)}
+                disabled={processing}
+                className="rounded-full"
+              >
+                Refresh Status
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void handleRunHackathonDemo()}
+                disabled={processing}
+                className="rounded-full"
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                Run Hackathon Sample Demo
+              </Button>
+            </div>
           </div>
         </div>
       </section>

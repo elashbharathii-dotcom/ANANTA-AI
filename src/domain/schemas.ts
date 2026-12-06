@@ -495,7 +495,7 @@ export const ApplicationDraftSchema = z.object({
       aad: z.string().min(1),
     })
     .nullable(),
-  plaintextFields: z.record(AttributeValueSchema).nullable(),
+  plaintextFields: z.record(z.string(), AttributeValueSchema).nullable(),
   attachedDocumentIds: z.array(z.string()),
   missingFields: z.array(z.string()),
   missingDocLabels: z.array(z.string()),

@@ -14,6 +14,7 @@ import {
   fetchRecentOpportunityChanges,
   type EnterpriseIntelligenceOverviewDTO,
 } from '../agents/remoteCatalogClient';
+import { API_BASE_URL, apiUrl } from '../config/api';
 import { isSafeHttpUrl } from '../engine/continuity';
 import { Button } from './primitives/Button';
 import { StatusBadge } from './primitives/StatusBadge';
@@ -70,7 +71,7 @@ export function DataIntelligenceDashboard() {
     setBusyAction(label);
     setActionStatus(null);
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetch(apiUrl(endpoint), {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -153,7 +154,7 @@ export function DataIntelligenceDashboard() {
           <div>
             <p className="font-semibold">Backend Telemetry Unavailable</p>
             <p className="mt-0.5 text-xs">
-              Ensure the ANANTA AI backend server is running on port 8787 (`npm run dev:all`), then refresh telemetry.
+              Unable to reach the ANANTA AI backend ({API_BASE_URL || 'local /api proxy'}). Verify network/CORS connectivity and retry telemetry.
             </p>
           </div>
           <Button size="sm" variant="secondary" onClick={() => void loadData()}>
