@@ -3831,5 +3831,15 @@ export async function createServerApp(options: {
     return { recorded: true, opportunityId: parsed.data.opportunityId };
   });
 
+    // Root route — backend status
+  app.get('/', async () => {
+    return {
+      name: 'ANANTA AI Backend',
+      status: 'running',
+      message: 'ANANTA AI API is online.',
+      health: '/api/v1/health',
+    };
+  });
+
   return app;
 }
