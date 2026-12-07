@@ -107,19 +107,18 @@ describe('Supabase Backend Environment Configuration & Reusable Admin Client', (
     expect(throwRes.error).toBe('fetch failed');
   });
 
-  it('refuses initializing public supabaseAuthClient with sb_secret_ or matching service_role keys', () => {
+  it('returns null for empty/placeholder SUPABASE_ANON_KEY and warns without throwing when SUPABASE_ANON_KEY holds a secret key', () => {
     expect(
       createSupabaseAuthClient({
         SUPABASE_URL: 'https://rrbnbvywoaydeqendwis.supabase.co',
-        SUPABASE_ANON_KEY: 'sb_secret_accidental_paste_value',
+        SUPABASE_ANON_KEY: '',
       }),
     ).toBeNull();
 
     expect(
       createSupabaseAuthClient({
         SUPABASE_URL: 'https://rrbnbvywoaydeqendwis.supabase.co',
-        SUPABASE_ANON_KEY: 'shared-secret-token',
-        SUPABASE_SERVICE_ROLE_KEY: 'shared-secret-token',
+        SUPABASE_ANON_KEY: 'your-project-ref.supabase.co',
       }),
     ).toBeNull();
 

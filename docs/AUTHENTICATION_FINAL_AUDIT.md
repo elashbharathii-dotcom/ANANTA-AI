@@ -19,7 +19,7 @@
    - `StudentOnboardingWizard` fired unauthenticated `POST /api/v1/student/onboarding` calls when a signed-out guest student progressed through Step 1 -> Step 2 and treated HTTP `401` as a validation failure even though encrypted local storage had succeeded.
 4. **JWT Claim Validation, Server `supabaseAuthClient` Guard, `syncSubjectId` Isolation & Institutional Login**
    - `verifySupabaseBearer()` did not pre-reject `alg: 'none'`, expired `exp`, future `nbf`, invalid `aud`, or mismatched `iss` claims before calling `supabaseClient.auth.getUser(token)`.
-   - `createSupabaseAuthClient()` in `server/src/db/supabaseClient.ts` did not guard against accidentally receiving a `sb_secret_` / `service_role` key in `SUPABASE_ANON_KEY`.
+   - `createSupabaseAuthClient()` in `server/src/db/supabaseClient.ts` did not emit a server-side warning when `SUPABASE_ANON_KEY` carried a `sb_secret_` / `service_role` key.
    - Several backend routes (`confirm-metadata`, `telemetry/events`, `notifications/preferences`, `gemini/research`) accepted client `syncSubjectId` in non-strict mode or passed `d.syncSubjectId` into downstream eligibility re-evaluation instead of strictly pinning to `effectiveSubjectId`.
    - `AdminDashboardPanel` and `DataIntelligenceDashboard` lacked direct `currentUser`/`authToken` session integration and credential-based institutional (`admin`/`data_manager`) login UI.
 
@@ -32,7 +32,7 @@
 - [src/App.tsx](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/src/App.tsx): `oauthCallbackPending` startup race guard, cross-tab listener wiring, `/api/v1/auth/me` session hydration, and passing `currentUser`/`authToken` into `AdminDashboardPanel` and `DataIntelligenceDashboard`.
 - [src/ui/AdminDashboardPanel.tsx](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/src/ui/AdminDashboardPanel.tsx) & [src/ui/DataIntelligenceDashboard.tsx](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/src/ui/DataIntelligenceDashboard.tsx): Institutional credential sign-in (`loginAccount()` + `admin`/`data_manager` role enforcement), automatic bearer session loading, explicit `403` errors, and zero developer/sandbox bypasses.
 - [src/ui/StudentOnboardingWizard.tsx](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/src/ui/StudentOnboardingWizard.tsx): Non-blocking local encrypted vault save with Sign-In cloud-sync prompt when backend returns `401` for guest users.
-- [server/src/db/supabaseClient.ts](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/server/src/db/supabaseClient.ts): Guarded `createSupabaseAuthClient()` to refuse `sb_secret_` or `service_role` keys (keeps server `persistSession: false`).
+- [server/src/db/supabaseClient.ts](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/server/src/db/supabaseClient.ts): Logs a non-secret startup warning when `SUPABASE_ANON_KEY` carries a `sb_secret_` / `service_role` key while keeping server-side `persistSession: false` password auth operational and ensuring `/api/v1/auth/google/status` never leaks `publicClientConfig` to browsers.
 - [server/src/auth/authService.ts](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/server/src/auth/authService.ts): Added `alg`, `exp`, `nbf`, `aud`, and `iss` validation across `verifyToken()` and `verifySupabaseBearer()` plus role persistence during `syncSupabaseUser()`.
 - [server/src/app.ts](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/server/src/app.ts): Unified `requireRoles()` (`401 UNAUTHORIZED` vs `403 FORBIDDEN_ROLE`), surfaced `publicClientStatusReason`, and blocked `syncSubjectId` overrides across `confirm-metadata`, `telemetry/events`, `notifications/preferences`, and `gemini/research`.
 - [.env.example](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/.env.example): Documented safe non-secret `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` placeholders.
@@ -42,7 +42,7 @@
 
 ## 3. Security Improvements
 
-- Strictly prevents `SUPABASE_SERVICE_ROLE_KEY`, `service_role` JWTs, and `sb_secret_*` keys from initializing public client constructors (`createSupabaseAuthClient`, `/api/v1/auth/google/status`, and `isSafePublicSupabaseConfig`).
+- Strictly prevents `SUPABASE_SERVICE_ROLE_KEY`, `service_role` JWTs, and `sb_secret_*` keys from ever reaching browser contexts (`/api/v1/auth/google/status` and `isSafePublicSupabaseConfig`), while emitting non-secret warnings in `createSupabaseAuthClient()` when misconfigured on the backend.
 - Validates JWT algorithm (`alg !== 'none'`), expiry (`exp`), not-before (`nbf`), audience (`authenticated`), issuer (`${SUPABASE_URL}/auth/v1`), revocation tables, and `session_revoked_before` timestamps without trusting client-supplied `userId` or `syncSubjectId`.
 - Preserves strict production authentication (`REQUIRE_SESSION_AUTH=auto` + `NODE_ENV=production`) and `401` / `403` RBAC separation.
 - Rate limits auth initiation, callback, exchange, login, registration (`20/min`), and password reset (`8/min`) routes.

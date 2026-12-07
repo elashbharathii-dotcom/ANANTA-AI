@@ -118,9 +118,8 @@ export function createSupabaseAuthClient(
   }
   if (rawAnon.startsWith('sb_secret_') || (Boolean(rawService) && rawAnon === rawService) || anonIsServiceRole) {
     console.warn(
-      '[ANANTA-AUTH] Refusing to initialize public supabaseAuthClient: SUPABASE_ANON_KEY contains a secret/service_role key.',
+      '[ANANTA-AUTH] WARNING: SUPABASE_ANON_KEY contains a secret/service_role key. Server auth remains isolated, while publicClientConfig is withheld from browsers.',
     );
-    return null;
   }
   return createClient(rawUrl, rawAnon, {
     auth: {
