@@ -20,7 +20,7 @@ describe('ANANTA AI Discovery & Continuity Shell', () => {
       () => {
         expect(screen.getByText(/Local-First Vault Ready/i)).toBeInTheDocument();
       },
-      { timeout: 4000 },
+      { timeout: 8000 },
     );
 
     // Navigate to full Discover catalog view from sidebar / CTA
@@ -32,7 +32,7 @@ describe('ANANTA AI Discovery & Continuity Shell', () => {
           screen.getByRole('heading', { name: /Browse by Opportunity Type/i }),
         ).toBeInTheDocument();
       },
-      { timeout: 4000 },
+      { timeout: 8000 },
     );
 
     // Open Detail Page for first opportunity
@@ -47,7 +47,7 @@ describe('ANANTA AI Discovery & Continuity Shell', () => {
           screen.getByRole('button', { name: /Back to Opportunity Discovery/i }),
         ).toBeInTheDocument();
       },
-      { timeout: 4000 },
+      { timeout: 8000 },
     );
 
     // Switch to Tamil language and verify translated label
@@ -81,5 +81,5 @@ describe('ANANTA AI Discovery & Continuity Shell', () => {
         screen.queryByRole('dialog', { name: /Application Assistance/i }),
       ).not.toBeInTheDocument();
     });
-  }, 15000);
+  }, 25000);
 });

@@ -118,7 +118,7 @@ export function StatisticsOverview({
                 <p className="truncate text-[19px] font-extrabold leading-tight tracking-tight text-[#101D3A] tabular-nums">
                   {card.value}
                 </p>
-                <p className="truncate text-xs font-medium text-[#60718F]">
+                <p className="truncate text-xs font-medium text-[#4E5E7A]">
                   {card.label}
                 </p>
               </div>

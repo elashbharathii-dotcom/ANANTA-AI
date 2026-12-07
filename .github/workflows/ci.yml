@@ -29,6 +29,9 @@ jobs:
       - name: Install backend dependencies
         run: npm --prefix server ci
 
+      - name: Verify frontend ESLint (zero warnings)
+        run: npm run lint -- --max-warnings=0
+
       - name: Verify frontend TypeScript
         run: npm run typecheck
 
@@ -37,6 +40,11 @@ jobs:
 
       - name: Verify production Vite build
         run: npm run build
+
+      - name: Verify production dependency vulnerabilities
+        run: |
+          npm audit --omit=dev --audit-level=moderate
+          npm --prefix server audit --omit=dev --audit-level=moderate
 
       - name: Secret hygiene check
         run: |

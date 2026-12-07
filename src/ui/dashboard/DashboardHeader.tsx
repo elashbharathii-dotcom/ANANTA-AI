@@ -104,7 +104,7 @@ export function DashboardHeader({
             className="relative w-full max-w-[560px]"
           >
             <Search
-              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#60718F]"
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#4E5E7A]"
               aria-hidden="true"
             />
             <input
@@ -114,9 +114,9 @@ export function DashboardHeader({
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Search scholarships, schemes or ask anything..."
-              className="h-10 w-full rounded-full border border-[var(--color-border)] bg-white/90 pl-10 pr-20 text-[13px] text-[#101D3A] shadow-[0_2px_10px_rgba(20,85,232,0.04)] placeholder:text-[#60718F] focus:border-[#1455E8] focus:bg-white focus:outline-none"
+              className="h-10 w-full rounded-full border border-[var(--color-border)] bg-white/90 pl-10 pr-20 text-[13px] text-[#101D3A] shadow-[0_2px_10px_rgba(20,85,232,0.04)] placeholder:text-[#4E5E7A] focus:border-[#1455E8] focus:bg-white focus:outline-none"
             />
-            <kbd className="pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 rounded-md border border-[#DCE6F7] bg-[#F3F7FE] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#60718F] sm:inline-block">
+            <kbd className="pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 rounded-md border border-[#DCE6F7] bg-[#F3F7FE] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#4E5E7A] sm:inline-block">
               Ctrl + K
             </kbd>
           </form>
@@ -196,7 +196,7 @@ export function DashboardHeader({
                   .map((p) => p[0]?.toUpperCase() ?? '')
                   .join('')) || 'ST'}
               </div>
-              <ChevronDown className="h-3.5 w-3.5 text-[#60718F]" aria-hidden="true" />
+              <ChevronDown className="h-3.5 w-3.5 text-[#4E5E7A]" aria-hidden="true" />
             </button>
 
             {menuOpen && (
@@ -208,7 +208,7 @@ export function DashboardHeader({
                   <p className="truncate text-sm font-bold text-[#101D3A]">
                     {currentUser ? currentUser.displayName : studentName}
                   </p>
-                  <p className="truncate text-[11px] text-[#60718F]">
+                  <p className="truncate text-[11px] text-[#4E5E7A]">
                     {currentUser ? currentUser.email : 'Local Vault Session'}
                   </p>
                 </div>

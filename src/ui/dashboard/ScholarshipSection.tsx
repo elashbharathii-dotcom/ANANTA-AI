@@ -107,7 +107,7 @@ export function ScholarshipSection({
           <p className="text-sm font-semibold text-[#101D3A]">
             No verified scholarships loaded yet
           </p>
-          <p className="mt-1 text-xs text-[#60718F]">
+          <p className="mt-1 text-xs text-[#4E5E7A]">
             Ensure the ANANTA AI backend is running to load verified scholarships and government schemes.
           </p>
         </div>

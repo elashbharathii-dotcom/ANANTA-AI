@@ -99,7 +99,7 @@ function BrandLogoMark() {
       <p className="mt-2 text-lg font-extrabold tracking-tight text-[#101D3A]">
         ANANTA AI
       </p>
-      <p className="text-[11px] font-medium tracking-wide text-[#60718F]">
+      <p className="text-[11px] font-medium tracking-wide text-[#4E5E7A]">
         Dream • Discover • Achieve
       </p>
     </div>
@@ -130,7 +130,7 @@ export function AppSidebar({
               type="button"
               onClick={onCloseMobile}
               aria-label="Close navigation menu"
-              className="rounded-lg p-1.5 text-[#60718F] hover:bg-[#EAF1FF] hover:text-[#101D3A]"
+              className="rounded-lg p-1.5 text-[#4E5E7A] hover:bg-[#EAF1FF] hover:text-[#101D3A]"
             >
               <X className="h-5 w-5" aria-hidden="true" />
             </button>
@@ -166,7 +166,7 @@ export function AppSidebar({
                 <span className="flex items-center gap-2.5 truncate">
                   <Icon
                     className={`h-4 w-4 shrink-0 ${
-                      active ? 'text-white' : 'text-[#60718F] group-hover:text-[#1455E8]'
+                      active ? 'text-white' : 'text-[#4E5E7A] group-hover:text-[#1455E8]'
                     }`}
                     aria-hidden="true"
                   />
@@ -210,7 +210,7 @@ export function AppSidebar({
               <Rocket className="h-4 w-4" aria-hidden="true" />
             </div>
             <p className="text-xs font-bold text-[#101D3A]">Your Future Awaits!</p>
-            <p className="mt-0.5 text-[10px] leading-snug text-[#60718F]">
+            <p className="mt-0.5 text-[10px] leading-snug text-[#4E5E7A]">
               Let ANANTA AI guide you to the right opportunities.
             </p>
             <button
@@ -229,7 +229,7 @@ export function AppSidebar({
           </div>
         </div>
 
-        <div className="flex items-center justify-between px-1.5 text-[10px] text-[#60718F]">
+        <div className="flex items-center justify-between px-1.5 text-[10px] text-[#4E5E7A]">
           <span className="flex items-center gap-1.5 font-medium">
             <span
               aria-hidden="true"
@@ -242,7 +242,7 @@ export function AppSidebar({
               }`}
             />
             {seeded ? 'Local-First Vault Ready' : 'Initializing Vault…'}
-            <span className="sr-only sm:not-sr-only text-[9px] text-[#60718F]">
+            <span className="sr-only sm:not-sr-only text-[9px] text-[#4E5E7A]">
               ({backendStatus === 'connected' ? 'API Live' : backendStatus === 'checking' ? 'API…' : 'API Offline'})
             </span>
           </span>

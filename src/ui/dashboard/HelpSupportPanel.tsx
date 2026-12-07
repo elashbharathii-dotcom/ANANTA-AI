@@ -19,7 +19,7 @@ export function HelpSupportPanel({
           </div>
           <div>
             <h2 className="text-xl font-bold text-[#101D3A]">Help &amp; Support</h2>
-            <p className="mt-1 text-sm text-[#60718F]">
+            <p className="mt-1 text-sm text-[#4E5E7A]">
               Official guidance for National Scholarship Portal (NSP OTR/APAAR), State portals, local Document Vault encryption, and Gemini AI privacy controls.
             </p>
           </div>
@@ -33,7 +33,7 @@ export function HelpSupportPanel({
           >
             <BookOpenCheck className="h-5 w-5 text-[#1455E8]" aria-hidden="true" />
             <p className="mt-2 font-bold text-[#101D3A]">Step-by-Step Guided Assistant</p>
-            <p className="mt-1 text-xs text-[#60718F]">
+            <p className="mt-1 text-xs text-[#4E5E7A]">
               Walk through scholarship checklists, required certificates, and portal instructions.
             </p>
           </button>
@@ -45,7 +45,7 @@ export function HelpSupportPanel({
           >
             <Bot className="h-5 w-5 text-[#10B981]" aria-hidden="true" />
             <p className="mt-2 font-bold text-[#101D3A]">Ask Gemini AI Assistant</p>
-            <p className="mt-1 text-xs text-[#60718F]">
+            <p className="mt-1 text-xs text-[#4E5E7A]">
               Ask grounded questions in English or தமிழ் about schemes, dates, and OTR verification.
             </p>
           </button>
@@ -57,7 +57,7 @@ export function HelpSupportPanel({
           >
             <ShieldCheck className="h-5 w-5 text-[#8B5CF6]" aria-hidden="true" />
             <p className="mt-2 font-bold text-[#101D3A]">Privacy &amp; Vault Security</p>
-            <p className="mt-1 text-xs text-[#60718F]">
+            <p className="mt-1 text-xs text-[#4E5E7A]">
               Manage AES-GCM vault passphrases, encrypted backups, and zero-PII AI masking.
             </p>
           </button>

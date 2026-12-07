@@ -104,7 +104,7 @@ export function FeatureNavigation({
               <p className="text-[12px] font-bold text-[#101D3A]">
                 {item.title}
               </p>
-              <p className="mt-0.5 text-[11px] font-medium text-[#60718F]">
+              <p className="mt-0.5 text-[11px] font-medium text-[#4E5E7A]">
                 {item.desc}
               </p>
             </button>

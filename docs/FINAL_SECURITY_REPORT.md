@@ -1,0 +1,21 @@
+# ANANTA AI — Final Security Audit Report
+
+**Audit Date:** 2026-12-07  
+**Scope:** Backend Fastify routes (`server/src/app.ts`), Authentication & RBAC (`server/src/auth/authService.ts`), Row-Level Security (`server/migrations/001–029`), Client Crypto/Vault (`src/vault/`), CSP & HTTP Headers (`vercel.json`, `index.html`), AI Guardrails (`server/src/gemini/geminiProvider.ts`), and Dependencies.
+
+---
+
+## 1. Security Control Verification Matrix
+
+| Security Domain | Control Implemented | Verification Evidence | Status |
+|---|---|---|---|
+| **Dependency Vulnerabilities** | Upgraded `server` `zod` -> `4.6.7` (`GHSA-mrhx-c7xc-m3w5`); removed unused root `supabase` CLI | `npm.cmd audit --omit=dev --audit-level=moderate` -> **`found 0 vulnerabilities`** (root & `server/`) | **Verified Clean** |
+| **IDOR & Session Enforcement** | `requireVerifiedSession` (`REQUIRE_SESSION_AUTH`) enforced across `student/profile`, `POST /student/onboarding`, `POST /telemetry/events`, `notifications/*`, `universal/history`, `universal/execute-tool`, `gemini/research`, `gemini/assist`, `documents/confirm-metadata`, `/submissions/execute`, `/submissions/record-receipt` | Verified `401 SESSION_AUTH_REQUIRED` & `403 FORBIDDEN_*` in [geminiResilienceAndSecurity.test.ts](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/server/tests/geminiResilienceAndSecurity.test.ts), [phase3SecurityAndPerformance.test.ts](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/server/tests/phase3SecurityAndPerformance.test.ts), and [stage2ProductionAuth.test.ts](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/server/tests/stage2ProductionAuth.test.ts) | **Verified** |
+| **Admin RBAC** | `requireAdmin` & `requireDataManagerOrAdmin` timing-safe bearer validation | Live Render `GET /api/v1/admin/dashboard` (unauth) -> `HTTP 401`; unit-tested in `enterpriseDataIntelligence.test.ts` | **Verified** |
+| **PostgreSQL Row-Level Security** | `47/47` public tables with RLS enabled (`58` policies); transaction-scoped `withRlsContext` | Tested in `stage1SupabaseAuthAndRls.test.ts`, `stage1ModuleVerificationAndCrud.test.ts`, `ananta5RealScholarshipMilestone.test.ts`; live `/api/v1/health` reports `47` / `58` | **Verified** |
+| **HTTP Security Headers & CSP** | Vercel: HSTS (`max-age=63072000; includeSubDomains; preload`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, CSP `frame-ancestors 'none'`; Backend `@fastify/helmet`: `crossOriginResourcePolicy: cross-origin`, `referrerPolicy: strict-origin-when-cross-origin` | Live local `127.0.0.1:8787/api/v1/health` returned `x-content-type-options: nosniff` & `referrer-policy: strict-origin-when-cross-origin`; live Vercel `/` returned full HTTP CSP header | **Verified** |
+| **Production Error Masking** | Single canonical `registerGlobalErrorHandler` (removed shadowing inline handler, eliminating `FSTWRN004`) | `errorHandling.ts` (`94.44%` lines) tested for `500 INTERNAL_SERVER_ERROR` & `429 RATE_LIMIT_EXCEEDED` in [geminiResilienceAndSecurity.test.ts](file:///c:/Users/Elash%20bharathi/ANANTA%20AI%20project/server/tests/geminiResilienceAndSecurity.test.ts) | **Verified** |
+| **AI Prompt Injection & Secret Redaction** | `detectAndSanitizePromptInjection`, `scrubSensitiveIdentifiers`, `sanitizeGeminiErrorMessage` | Blocks override/exfiltration attempts (`blockedByGuardrail: true`, `geminiUsed: false`); redacts `key=`, `AIza...`, `AQ....`, emails, Aadhaar/phones | **Verified** |
+| **Vault Cryptography & File Safety** | PBKDF2 (`600,000` iter) + AES-GCM-256 + magic-byte / malware scanner + private bucket (`public=false`) + signed URLs | `vault.test.ts` (`crypto.ts` `97.64%` lines), `stage7DocumentVaultStorage.test.ts` | **Verified** |
+| **SSRF & Portal Credential Guard** | Domain allowlist (`ssrfGuard.ts`), `isSafeHttpUrl`, `assertNoCredentialFields` rejecting passwords/OTPs | `schemaAndCompliance.test.ts`, `stage8ApplicationWorkflow.test.ts` (`HTTP 400 SECURITY_CREDENTIAL_STORAGE_BLOCKED`) | **Verified** |
+| **Secret Hygiene** | `.env` & `server/.env` excluded from git tracking; CI secret-hygiene check in `.github/workflows/ci.yml` | Verified via `git status --short` + CI secret check | **Verified** |

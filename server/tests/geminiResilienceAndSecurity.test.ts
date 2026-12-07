@@ -1,7 +1,10 @@
+import Fastify from 'fastify';
+import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from 'undici';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServerApp } from '../src/app.js';
+import { registerGlobalErrorHandler } from '../src/app/errorHandling.js';
 import { loadEnv } from '../src/config/env.js';
-import { createAiProvider } from '../src/core/aiProvider.js';
+import { createAiProvider, OpenAiCompatibleProvider } from '../src/core/aiProvider.js';
 import { AnantaCoreOrchestrator } from '../src/core/anantaCore.js';
 import { createDatabase, runMigrations, type SqlDatabase } from '../src/db/database.js';
 import { GeminiProvider } from '../src/gemini/geminiProvider.js';
@@ -180,5 +183,125 @@ describe('Phase 5 — Gemini Resilience (Timeouts, Quota Errors, Guardrails) & F
     });
     expect(rcptRes.statusCode).toBe(401);
     expect(rcptRes.json().error).toBe('SESSION_AUTH_REQUIRED');
+
+    const onboardingUnauth = await app.inject({
+      method: 'POST',
+      url: '/api/v1/student/onboarding',
+      payload: {
+        syncSubjectId: subUuid,
+        step: 1,
+        fullName: 'Victim Student',
+      },
+    });
+    expect(onboardingUnauth.statusCode).toBe(401);
+    expect(onboardingUnauth.json().error).toBe('SESSION_AUTH_REQUIRED');
+
+    const telemetryUnauth = await app.inject({
+      method: 'POST',
+      url: '/api/v1/telemetry/events',
+      payload: {
+        syncSubjectId: subUuid,
+        opportunityId: oppId,
+        eventType: 'consent_granted',
+      },
+    });
+    expect(telemetryUnauth.statusCode).toBe(401);
+    expect(telemetryUnauth.json().error).toBe('SESSION_AUTH_REQUIRED');
+  });
+
+  it('caches public sources routes, formats 429/500 global error envelopes, and tests OpenAiCompatibleProvider paths', async () => {
+    const s1 = await app.inject({ method: 'GET', url: '/api/v1/sources' });
+    const s2 = await app.inject({ method: 'GET', url: '/api/v1/sources/portals' });
+    expect(s1.statusCode).toBe(200);
+    expect(s2.statusCode).toBe(200);
+    expect(s2.json().registeredSourcesCount).toBe((s1.json().sources as unknown[]).length);
+
+    const errApp = Fastify({ logger: false });
+    registerGlobalErrorHandler(errApp, true);
+    errApp.get('/boom', async () => {
+      throw new Error('secret sql host leak');
+    });
+    errApp.get('/limit', async () => {
+      const err = Object.assign(new Error('Too many requests'), { statusCode: 429 });
+      throw err;
+    });
+    const boomRes = await errApp.inject({ method: 'GET', url: '/boom' });
+    expect(boomRes.statusCode).toBe(500);
+    expect(boomRes.json().error).toBe('INTERNAL_SERVER_ERROR');
+    expect(JSON.stringify(boomRes.json())).not.toContain('secret sql host leak');
+
+    const limitRes = await errApp.inject({ method: 'GET', url: '/limit' });
+    expect(limitRes.statusCode).toBe(429);
+    expect(limitRes.json().error).toBe('RATE_LIMIT_EXCEEDED');
+    await errApp.close();
+
+    const env = loadEnv();
+    const detProvider = createAiProvider({ ...env, AI_PROVIDER_MODE: 'deterministic' }, null);
+    expect(detProvider.providerId).toBe('deterministic_only');
+    expect(await detProvider.parseDiscoveryFilters({ scrubbedQuery: 'test', timeoutMs: 500 })).toEqual({
+      keywords: [],
+      categories: [],
+    });
+
+    const origDispatcher = getGlobalDispatcher();
+    const mockAgent = new MockAgent();
+    mockAgent.disableNetConnect();
+    setGlobalDispatcher(mockAgent);
+    const pool = mockAgent.get('https://compat.mock.local');
+    pool
+      .intercept({
+        path: '/v1/chat/completions',
+        method: 'POST',
+        headers: { authorization: 'Bearer valid-test-key' },
+      })
+      .reply(200, {
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                keywords: ['engineering', 'merit'],
+                categories: ['scholarship'],
+                regionCode: 'IN-TN',
+              }),
+            },
+          },
+        ],
+      });
+    pool
+      .intercept({
+        path: '/v1/chat/completions',
+        method: 'POST',
+        headers: { authorization: 'Bearer bad-key' },
+      })
+      .reply(401, { error: 'unauthorized' });
+
+    try {
+      const compat = createAiProvider({
+        ...env,
+        AI_PROVIDER_MODE: 'openai_compatible',
+        AI_OPENAI_COMPAT_BASE_URL: 'https://compat.mock.local/v1',
+        AI_OPENAI_COMPAT_API_KEY: 'valid-test-key',
+        AI_OPENAI_COMPAT_MODEL: 'compat-test-1',
+      });
+      expect(compat.providerId).toBe('openai_compat:compat-test-1');
+      const filters = await compat.parseDiscoveryFilters({
+        scrubbedQuery: 'Tamil Nadu engineering scholarship',
+        timeoutMs: 2000,
+      });
+      expect(filters.keywords).toEqual(['engineering', 'merit']);
+      expect(filters.regionCode).toBe('IN-TN');
+
+      const badCompat = new OpenAiCompatibleProvider({
+        baseUrl: 'https://compat.mock.local/v1',
+        apiKey: 'bad-key',
+        model: 'compat-test-1',
+      });
+      await expect(
+        badCompat.parseDiscoveryFilters({ scrubbedQuery: 'test', timeoutMs: 2000 }),
+      ).rejects.toThrow(/HTTP 401/);
+    } finally {
+      setGlobalDispatcher(origDispatcher);
+      await mockAgent.close();
+    }
   });
 });

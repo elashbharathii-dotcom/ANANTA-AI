@@ -53,7 +53,7 @@ export function StudentProfileCard({
                 />
               )}
             </div>
-            <p className="truncate text-xs font-medium text-[#60718F]">
+            <p className="truncate text-xs font-medium text-[#4E5E7A]">
               {degreeCourse}
             </p>
             <div className="mt-1.5 inline-flex items-center rounded-full bg-[#E6F9F2] px-2.5 py-0.5 text-[11px] font-bold text-[#047857]">
@@ -80,11 +80,11 @@ export function StudentProfileCard({
         {/* Location & Income Rows */}
         <div className="mt-4 space-y-2 text-xs text-[#334568]">
           <div className="flex items-center gap-2">
-            <MapPin className="h-3.5 w-3.5 shrink-0 text-[#60718F]" aria-hidden="true" />
+            <MapPin className="h-3.5 w-3.5 shrink-0 text-[#4E5E7A]" aria-hidden="true" />
             <span className="truncate font-medium">{locationLabel}</span>
           </div>
           <div className="flex items-center gap-2">
-            <IndianRupee className="h-3.5 w-3.5 shrink-0 text-[#60718F]" aria-hidden="true" />
+            <IndianRupee className="h-3.5 w-3.5 shrink-0 text-[#4E5E7A]" aria-hidden="true" />
             <span className="truncate font-medium">
               Family Income: <strong className="text-[#101D3A]">{incomeLabel}</strong>
             </span>

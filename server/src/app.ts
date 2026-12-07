@@ -109,6 +109,8 @@ export async function createServerApp(options: {
 
   await app.register(helmet, {
     contentSecurityPolicy: false, // JSON API server; frontend serves HTML CSP
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   });
 
   await app.register(compress, {
@@ -214,31 +216,6 @@ export async function createServerApp(options: {
   });
   const universalOrchestrator = new GeminiUniversalOrchestrator(db, geminiService);
   const sevenAgentCoordinator = new SevenAgentCoordinator(db, env);
-
-  app.setErrorHandler((err, req, reply) => {
-    req.log.error(
-      {
-        err: err instanceof Error ? err.message : 'Unhandled error',
-        route: req.routeOptions?.url ?? req.url,
-        method: req.method,
-      },
-      'Unhandled API request failure',
-    );
-    const statusCode =
-      typeof (err as { statusCode?: unknown }).statusCode === 'number'
-        ? (err as { statusCode: number }).statusCode
-        : 500;
-    if (statusCode >= 500) {
-      return reply.code(statusCode).send({
-        error: 'INTERNAL_SERVER_ERROR',
-        message: 'Unexpected server error while processing your request.',
-      });
-    }
-    return reply.code(statusCode).send({
-      error: (err as { code?: string }).code ?? 'REQUEST_ERROR',
-      message: err instanceof Error ? err.message : 'Request failed.',
-    });
-  });
 
   const extractBearer = (req: FastifyRequest): string => {
     const authHeader = req.headers.authorization ?? '';
@@ -980,6 +957,12 @@ export async function createServerApp(options: {
       return reply.code(400).send({ error: 'INVALID_ONBOARDING_INPUT', issues: parsed.error.issues });
     }
     const optionalUser = await resolveOptionalUser(req);
+    if (requireVerifiedSession && !optionalUser) {
+      return reply.code(401).send({
+        error: 'SESSION_AUTH_REQUIRED',
+        message: 'Authenticated bearer session is required in production mode.',
+      });
+    }
     if (optionalUser && parsed.data.syncSubjectId && parsed.data.syncSubjectId !== optionalUser.syncSubjectId) {
       return reply.code(403).send({
         error: 'FORBIDDEN_PROFILE_ACCESS',
@@ -1705,15 +1688,25 @@ export async function createServerApp(options: {
   });
 
   app.get('/api/v1/sources', async () => {
+    const cacheKey = 'sources:list';
+    const cached = publicCache.get<{ sources: Awaited<ReturnType<typeof repo.listSources>> }>(cacheKey);
+    if (cached) return cached;
     const sources = await repo.listSources();
-    return { sources };
+    const payload = { sources };
+    publicCache.set(cacheKey, payload);
+    return payload;
   });
 
   app.get('/api/v1/sources/portals', async () => {
-    const sources = await repo.listSources();
+    const cacheKey = 'sources:list';
+    let cached = publicCache.get<{ sources: Awaited<ReturnType<typeof repo.listSources>> }>(cacheKey);
+    if (!cached) {
+      cached = { sources: await repo.listSources() };
+      publicCache.set(cacheKey, cached);
+    }
     return {
       portals: OFFICIAL_PORTAL_CAPABILITIES,
-      registeredSourcesCount: sources.length,
+      registeredSourcesCount: cached.sources.length,
     };
   });
 
@@ -2237,7 +2230,13 @@ export async function createServerApp(options: {
       if (!parsed.success) {
         return reply.code(400).send({ error: 'INVALID_EVENT' });
       }
-      await appRepo.recordPrepEvent(parsed.data);
+      let subjectId = parsed.data.syncSubjectId;
+      if (requireVerifiedSession) {
+        const owner = await resolveOwnedSubject(req, reply, parsed.data.syncSubjectId);
+        if (!owner) return;
+        subjectId = owner.syncSubjectId;
+      }
+      await appRepo.recordPrepEvent({ ...parsed.data, syncSubjectId: subjectId });
       return { recorded: true };
     },
   );

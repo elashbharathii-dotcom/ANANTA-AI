@@ -78,7 +78,7 @@ export function AIAssistantPanel({
               <p className="font-bold text-[#101D3A]">
                 Hello {studentFirstName}! 👋
               </p>
-              <p className="mt-0.5 text-[11px] leading-snug text-[#60718F]">
+              <p className="mt-0.5 text-[11px] leading-snug text-[#4E5E7A]">
                 How can I help you today?
               </p>
             </div>
