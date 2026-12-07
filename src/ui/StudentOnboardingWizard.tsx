@@ -300,6 +300,7 @@ export function StudentOnboardingWizard({
       const calcAge = draft.age ?? deriveAgeFromDob(draft.dateOfBirth);
       const includeSensitive = Boolean(draft.consentGranted && draft.dataProcessingConsent);
 
+      let localOnlyFallbackNotice: string | null = null;
       if (syncSubjectId) {
         const res = await saveStudentOnboardingStep({
           syncSubjectId,
@@ -341,8 +342,13 @@ export function StudentOnboardingWizard({
         });
 
         if (!res.ok) {
-          setValidationError(res.error ?? 'Could not save onboarding step.');
-          return;
+          if (res.requiresAuth && !authToken) {
+            localOnlyFallbackNotice =
+              'Saved locally in encrypted Vault. Sign in with your ANANTA AI / Google account to sync across devices.';
+          } else {
+            setValidationError(res.error ?? 'Could not save onboarding step.');
+            return;
+          }
         }
       }
 
@@ -350,12 +356,18 @@ export function StudentOnboardingWizard({
         setOnboardingCompleted(true);
         setEditingWizard(false);
         setStatusMessage(
-          'Student profile completed and saved! Personalized scholarship recommendations are ready below.',
+          localOnlyFallbackNotice ??
+            'Student profile completed and saved! Personalized scholarship recommendations are ready below.',
         );
         onOnboardingCompleted?.(completionPercent);
-        await loadRecommendations();
+        if (!localOnlyFallbackNotice) {
+          await loadRecommendations();
+        }
       } else {
-        setStatusMessage(`Step ${step} saved cleanly. You can safely continue or resume anytime.`);
+        setStatusMessage(
+          localOnlyFallbackNotice ??
+            `Step ${step} saved cleanly. You can safely continue or resume anytime.`,
+        );
         setStep(targetStep);
       }
     } finally {

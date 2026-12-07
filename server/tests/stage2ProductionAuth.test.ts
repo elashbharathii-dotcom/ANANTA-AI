@@ -76,7 +76,7 @@ describe('Stage 2 — Production Google Auth, Roles, Redirect Validation, Global
       url: '/api/v1/admin/verification-queue',
       headers: { authorization: `Bearer ${candidate.token}` },
     });
-    expect(deniedQueue.statusCode).toBe(401);
+    expect(deniedQueue.statusCode).toBe(403);
 
     // Admin assigns data_manager role
     const promoteRes = await app.inject({
@@ -102,7 +102,7 @@ describe('Stage 2 — Production Google Auth, Roles, Redirect Validation, Global
       headers: { authorization: `Bearer ${candidate.token}` },
       payload: { role: 'admin' },
     });
-    expect(deniedRoleAssign.statusCode).toBe(401);
+    expect(deniedRoleAssign.statusCode).toBe(403);
   });
 
   it('validates authorized OAuth redirect URLs and handles OAuth error callbacks gracefully', async () => {
@@ -374,5 +374,128 @@ describe('Stage 2 — Production Google Auth, Roles, Redirect Validation, Global
     } finally {
       await prodApp.close();
     }
+  });
+
+  it('rejects alg:none, expired, wrong-issuer, wrong-audience JWTs, and forged syncSubjectId while enforcing 401/403 RBAC', async () => {
+    const b64u = (v: object) => Buffer.from(JSON.stringify(v)).toString('base64url');
+    const nowSec = Math.floor(Date.now() / 1000);
+    const supaUrl = 'https://verify-project.supabase.co';
+    let getUserCalls = 0;
+
+    const authSvc = new AuthService(db, 'stage2_jwt_claim_validation_secret_32_chars', {
+      supabaseUrl: supaUrl,
+    });
+    const fakeSupaClient = {
+      auth: {
+        getUser: async () => {
+          getUserCalls += 1;
+          return {
+            data: {
+              user: {
+                id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                email: 'claim.user@ananta-test.in',
+              },
+            },
+            error: null,
+          };
+        },
+      },
+    };
+
+    const algNoneToken = `${b64u({ alg: 'none', typ: 'JWT' })}.${b64u({
+      sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      exp: nowSec + 3600,
+    })}.sig`;
+    const expiredJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
+      sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      iss: `${supaUrl}/auth/v1`,
+      aud: 'authenticated',
+      exp: nowSec - 60,
+    })}.sig`;
+    const wrongIssuerJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
+      sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      iss: 'https://attacker.supabase.co/auth/v1',
+      aud: 'authenticated',
+      exp: nowSec + 3600,
+    })}.sig`;
+    const wrongAudJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
+      sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      iss: `${supaUrl}/auth/v1`,
+      aud: 'service_role',
+      exp: nowSec + 3600,
+    })}.sig`;
+    const validSupaJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
+      sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      iss: `${supaUrl}/auth/v1`,
+      aud: 'authenticated',
+      exp: nowSec + 3600,
+      iat: nowSec,
+    })}.sig`;
+
+    expect(await authSvc.verifySupabaseBearer(algNoneToken, fakeSupaClient)).toBeNull();
+    expect(await authSvc.verifySupabaseBearer(expiredJwt, fakeSupaClient)).toBeNull();
+    expect(await authSvc.verifySupabaseBearer(wrongIssuerJwt, fakeSupaClient)).toBeNull();
+    expect(await authSvc.verifySupabaseBearer(wrongAudJwt, fakeSupaClient)).toBeNull();
+    expect(getUserCalls).toBe(0);
+
+    const verifiedSupaUser = await authSvc.verifySupabaseBearer(validSupaJwt, fakeSupaClient);
+    expect(verifiedSupaUser?.email).toBe('claim.user@ananta-test.in');
+    expect(getUserCalls).toBe(1);
+
+    // Local HMAC wrong-signature / tampered payload rejected cleanly
+    const regRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/register',
+      payload: {
+        email: 'forged.subject.student@ananta-test.in',
+        password: 'StrongPassword#2026',
+        displayName: 'Subject Student',
+        acceptedTermsAndPrivacy: true,
+      },
+    });
+    expect(regRes.statusCode).toBe(201);
+    const studentToken = (regRes.json() as { token: string }).token;
+
+    const parts = studentToken.split('.');
+    const tamperedPayload = b64u({
+      ...JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')),
+      role: 'admin',
+    });
+    const forgedRoleJwt = `${parts[0]}.${tamperedPayload}.${parts[2]}`;
+    expect(await app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      headers: { authorization: `Bearer ${forgedRoleJwt}` },
+    }).then((r) => r.statusCode)).toBe(401);
+
+    // Forged syncSubjectId cannot override authenticated student identity
+    const otherSubjectId = '99999999-9999-4999-8999-999999999999';
+    const forgedConfirmMeta = await app.inject({
+      method: 'POST',
+      url: '/api/v1/documents/confirm-metadata',
+      headers: { authorization: `Bearer ${studentToken}` },
+      payload: {
+        syncSubjectId: otherSubjectId,
+        docType: 'income_certificate',
+        mimeType: 'application/pdf',
+        byteSize: 1024,
+        userConfirmed: true,
+      },
+    });
+    expect(forgedConfirmMeta.statusCode).toBe(403);
+    expect(forgedConfirmMeta.json().error).toBe('FORBIDDEN_SUBJECT_ACCESS');
+
+    const forgedTelemetry = await app.inject({
+      method: 'POST',
+      url: '/api/v1/telemetry/events',
+      headers: { authorization: `Bearer ${studentToken}` },
+      payload: {
+        syncSubjectId: otherSubjectId,
+        opportunityId: '00000000-0000-4000-8000-000000000001',
+        eventType: 'consent_granted',
+      },
+    });
+    expect(forgedTelemetry.statusCode).toBe(403);
+    expect(forgedTelemetry.json().error).toBe('FORBIDDEN_SUBJECT_ACCESS');
   });
 });

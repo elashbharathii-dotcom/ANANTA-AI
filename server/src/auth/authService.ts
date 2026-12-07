@@ -9,8 +9,11 @@ export interface TokenPayload {
   role: UserRole;
   syncSubjectId: string;
   jti: string;
+  iss?: string;
+  aud?: string;
   iat: number;
   exp: number;
+  nbf?: number;
 }
 
 export interface SupabaseAuthProviderUser {
@@ -204,6 +207,8 @@ export class AuthService {
       role: user.role,
       syncSubjectId: user.syncSubjectId,
       jti: crypto.randomUUID(),
+      iss: 'ananta-ai',
+      aud: 'ananta-session',
       iat: nowSec,
       exp: expSec,
     };
@@ -272,12 +277,13 @@ export class AuthService {
       await this.db.query(
         `UPDATE users
          SET supabase_user_id = COALESCE(supabase_user_id, $2::uuid),
+             role = CASE WHEN $5::text <> 'student' THEN $5::text ELSE role END,
              auth_provider = $3,
              last_oauth_provider = CASE WHEN $3 = 'google' THEN 'google' ELSE last_oauth_provider END,
              email_verified = email_verified OR $4,
              last_login_at = NOW()
          WHERE user_id = $1`,
-        [r.user_id, supabaseUid, providerLabel, isVerified],
+        [r.user_id, supabaseUid, providerLabel, isVerified, appRole],
       );
 
       // Ensure student_profiles record stays connected with latest verified name & email
@@ -374,8 +380,24 @@ export class AuthService {
         const b = Buffer.from(expectedSig, 'utf8');
         if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
           try {
+            const headerObj = JSON.parse(base64UrlDecode(header).toString('utf8')) as {
+              alg?: unknown;
+            };
+            if (headerObj.alg !== 'HS256') {
+              return null;
+            }
             const payload = JSON.parse(base64UrlDecode(body).toString('utf8')) as TokenPayload;
-            if (!payload.sub || !payload.jti || payload.exp <= Math.floor(Date.now() / 1000)) {
+            const nowSec = Math.floor(Date.now() / 1000);
+            if (!payload.sub || !payload.jti || typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+              return null;
+            }
+            if (typeof payload.nbf === 'number' && payload.nbf > nowSec + 30) {
+              return null;
+            }
+            if (payload.iss !== undefined && payload.iss !== 'ananta-ai') {
+              return null;
+            }
+            if (payload.aud !== undefined && payload.aud !== 'ananta-session') {
               return null;
             }
             const revoked = await this.db.query<{ token_jti: string }>(
@@ -1115,6 +1137,57 @@ export class AuthService {
       );
       if (revoked.rows.length > 0) return null;
 
+      // Defense-in-depth JWT header & claim validation (alg, exp, nbf, aud, iss)
+      // alongside Supabase Auth server-side signature verification (`auth.getUser`).
+      const jwtSegments = token.split('.');
+      let decodedJwtIat: number | undefined;
+      if (jwtSegments.length === 3 && jwtSegments[0] && jwtSegments[1] && jwtSegments[2]) {
+        try {
+          const headerObj = JSON.parse(base64UrlDecode(jwtSegments[0]).toString('utf8')) as {
+            alg?: unknown;
+          };
+          const alg = typeof headerObj.alg === 'string' ? headerObj.alg.trim().toLowerCase() : '';
+          if (!alg || alg === 'none') {
+            return null;
+          }
+          const claims = JSON.parse(base64UrlDecode(jwtSegments[1]).toString('utf8')) as {
+            exp?: unknown;
+            nbf?: unknown;
+            iss?: unknown;
+            aud?: unknown;
+            iat?: unknown;
+          };
+          const nowSec = Math.floor(Date.now() / 1000);
+          if (typeof claims.exp === 'number' && claims.exp <= nowSec) {
+            return null;
+          }
+          if (typeof claims.nbf === 'number' && claims.nbf > nowSec + 30) {
+            return null;
+          }
+          if (typeof claims.aud === 'string' && claims.aud !== 'authenticated') {
+            return null;
+          }
+          if (
+            Array.isArray(claims.aud) &&
+            !claims.aud.some((entry) => entry === 'authenticated')
+          ) {
+            return null;
+          }
+          if (
+            this.supabaseUrl &&
+            typeof claims.iss === 'string' &&
+            claims.iss.trim().replace(/\/+$/, '') !== `${this.supabaseUrl}/auth/v1`
+          ) {
+            return null;
+          }
+          if (typeof claims.iat === 'number') {
+            decodedJwtIat = claims.iat;
+          }
+        } catch {
+          return null;
+        }
+      }
+
       const { data, error } = await supabaseClient.auth.getUser(token);
       if (error || !data?.user?.email) return null;
       const providerHint =
@@ -1122,22 +1195,14 @@ export class AuthService {
       const synced = await this.syncSupabaseUser(data.user, providerHint);
 
       // Enforce logout-all session_revoked_before even for active Supabase JWTs
-      const segments = token.split('.');
-      if (segments.length === 3 && segments[1]) {
-        try {
-          const decoded = JSON.parse(base64UrlDecode(segments[1]).toString('utf8')) as { iat?: number };
-          if (typeof decoded.iat === 'number') {
-            const revRes = await this.db.query<{ session_revoked_before: string | Date | null }>(
-              'SELECT session_revoked_before FROM users WHERE user_id = $1::uuid LIMIT 1',
-              [synced.userId],
-            );
-            const revBefore = revRes.rows[0]?.session_revoked_before;
-            if (revBefore && decoded.iat < Math.floor(new Date(revBefore).getTime() / 1000)) {
-              return null;
-            }
-          }
-        } catch {
-          // Ignore non-JSON token segments
+      if (typeof decodedJwtIat === 'number') {
+        const revRes = await this.db.query<{ session_revoked_before: string | Date | null }>(
+          'SELECT session_revoked_before FROM users WHERE user_id = $1::uuid LIMIT 1',
+          [synced.userId],
+        );
+        const revBefore = revRes.rows[0]?.session_revoked_before;
+        if (revBefore && decodedJwtIat < Math.floor(new Date(revBefore).getTime() / 1000)) {
+          return null;
         }
       }
 

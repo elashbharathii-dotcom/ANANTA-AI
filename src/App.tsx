@@ -45,6 +45,7 @@ import {
   registerAuthSessionHandlers,
   removeSavedOpportunityRemote,
   saveOpportunityRemote,
+  subscribeCrossTabAuthSync,
 } from './agents/remoteCatalogClient';
 import { apiUrl, checkBackendHealth, isHtmlContentType } from './config/api';
 import { getOrCreateLocalSyncSubjectId } from './config/syncSubject';
@@ -300,6 +301,22 @@ export function App() {
   }, [pushToast]);
 
   useEffect(() => {
+    return subscribeCrossTabAuthSync({
+      onSessionSync: (synced) => {
+        setCurrentUser(synced.user);
+        setAuthToken(synced.token);
+        setAuthExpiresAt(synced.expiresAt);
+        setAuthExternalError(null);
+      },
+      onSessionCleared: () => {
+        setCurrentUser(null);
+        setAuthToken(null);
+        setAuthExpiresAt(null);
+      },
+    });
+  }, []);
+
+  useEffect(() => {
     if (typeof window === 'undefined') return;
     let active = true;
     void completeGoogleOAuthRedirectCallback()
@@ -362,9 +379,14 @@ export function App() {
         if (body.user) {
           setCurrentUser(body.user);
           const stored = loadPersistedAuthSession();
-          if (stored?.token) {
-            persistAuthSession({ ...stored, user: body.user });
-          }
+          persistAuthSession({
+            user: body.user,
+            token: authToken,
+            refreshToken: stored?.refreshToken ?? null,
+            expiresAt: stored?.expiresAt ?? new Date(Date.now() + 3600_000).toISOString(),
+            authProvider: stored?.authProvider,
+            emailVerified: stored?.emailVerified,
+          });
         }
       })
       .catch(() => {
@@ -1107,7 +1129,10 @@ export function App() {
                 onOpenIntelligence={() => navigateTo('intelligence')}
               />
             ) : route.tab === 'intelligence' ? (
-              <DataIntelligenceDashboard />
+              <DataIntelligenceDashboard
+                currentUser={currentUser}
+                authToken={authToken}
+              />
             ) : route.tab === 'universal' ? (
               <UniversalIntelligenceWorkspace
                 locale={locale}
@@ -1208,7 +1233,24 @@ export function App() {
                   </div>
                 </section>
               ) : (
-                <AdminDashboardPanel />
+                <AdminDashboardPanel
+                  currentUser={currentUser}
+                  authToken={authToken}
+                  onAuthenticated={(user, token, refreshToken, expiresAt, authProvider) => {
+                    setCurrentUser(user);
+                    setAuthToken(token);
+                    if (expiresAt) setAuthExpiresAt(expiresAt);
+                    setAuthExternalError(null);
+                    persistAuthSession({
+                      user,
+                      token,
+                      refreshToken: refreshToken ?? null,
+                      expiresAt: expiresAt ?? new Date(Date.now() + 3600_000).toISOString(),
+                      authProvider,
+                    });
+                    pushToast(`Signed in as ${user.displayName}`);
+                  }}
+                />
               )
             ) : route.tab === 'vault' ? (
               <DocumentVaultPanel

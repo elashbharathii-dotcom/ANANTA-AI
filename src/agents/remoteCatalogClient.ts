@@ -11,6 +11,7 @@ import { scrubFreeTextPii } from '../engine/privacyGate';
 import {
   getBrowserSupabaseClient,
   setRuntimePublicSupabaseConfig,
+  subscribeBrowserAuthStateChanges,
   type PublicSupabaseConfig,
 } from '../lib/supabaseBrowser';
 import type { DeadlineFilter } from './discoveryAgent';
@@ -201,6 +202,63 @@ export function registerAuthSessionHandlers(handlers: AuthSessionHandlers): () =
   activeAuthHandlers = handlers;
   return () => {
     activeAuthHandlers = {};
+  };
+}
+
+export function subscribeCrossTabAuthSync(callbacks: {
+  onSessionSync: (session: PersistedAuthSession) => void;
+  onSessionCleared: () => void;
+}): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+
+  const onStorage = (evt: StorageEvent) => {
+    if (evt.key !== AUTH_SESSION_STORAGE_KEY) return;
+    if (!evt.newValue) {
+      callbacks.onSessionCleared();
+      return;
+    }
+    try {
+      const parsed = JSON.parse(evt.newValue) as Partial<PersistedAuthSession>;
+      if (parsed.token && parsed.user && parsed.expiresAt) {
+        callbacks.onSessionSync({
+          user: parsed.user,
+          token: parsed.token,
+          refreshToken: parsed.refreshToken ?? null,
+          expiresAt: parsed.expiresAt,
+          authProvider: parsed.authProvider,
+          emailVerified: parsed.emailVerified,
+        });
+      }
+    } catch {
+      // Ignore malformed cross-tab storage payloads
+    }
+  };
+
+  window.addEventListener('storage', onStorage);
+  const unsubscribeSupabase = subscribeBrowserAuthStateChanges({
+    onSignedOut: () => {
+      clearPersistedAuthSession();
+      callbacks.onSessionCleared();
+    },
+    onTokenRefreshed: (supaSession) => {
+      const existing = loadPersistedAuthSession();
+      if (!existing?.user) return;
+      const refreshed: PersistedAuthSession = {
+        ...existing,
+        token: supaSession.access_token,
+        refreshToken: supaSession.refresh_token ?? existing.refreshToken,
+        expiresAt: supaSession.expires_at
+          ? new Date(supaSession.expires_at * 1000).toISOString()
+          : existing.expiresAt,
+      };
+      persistAuthSession(refreshed);
+      callbacks.onSessionSync(refreshed);
+    },
+  });
+
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    unsubscribeSupabase();
   };
 }
 
@@ -460,6 +518,7 @@ export interface GoogleAuthStatusResponse {
   defaultRedirectUri?: string;
   allowedRedirectOrigins?: string[];
   publicClientConfig?: PublicSupabaseConfig | null;
+  publicClientStatusReason?: string;
 }
 
 export async function fetchGoogleAuthStatus(): Promise<GoogleAuthStatusResponse | null> {
@@ -538,6 +597,23 @@ export async function startGoogleOAuthFlow(redirectTo?: string): Promise<{
       };
     }
     return { available: true, url: data.url };
+  }
+
+  if (status?.publicClientStatusReason === 'SERVICE_ROLE_KEY_IN_ANON_ENV') {
+    return {
+      available: false,
+      url: null,
+      reason:
+        'Google PKCE OAuth cannot start: server SUPABASE_ANON_KEY contains a service-role/secret key instead of the public publishable anon key.',
+    };
+  }
+  if (status?.publicClientStatusReason === 'ANON_KEY_MISSING') {
+    return {
+      available: false,
+      url: null,
+      reason:
+        'Google PKCE OAuth requires VITE_SUPABASE_ANON_KEY (or backend SUPABASE_ANON_KEY) so the browser PKCE verifier persists cleanly across redirects.',
+    };
   }
 
   return fetchGoogleOAuthUrl(targetRedirect);
@@ -1272,6 +1348,7 @@ export async function saveStudentOnboardingStep(input: {
   disabilityType?: string | null;
 }): Promise<{
   ok: boolean;
+  requiresAuth?: boolean;
   profileCompletionPercent?: number;
   onboardingCompleted?: boolean;
   isMinor?: boolean;
@@ -1297,7 +1374,11 @@ export async function saveStudentOnboardingStep(input: {
       isMinor?: boolean;
     };
     if (!res.ok) {
-      return { ok: false, error: json.message ?? 'Onboarding sync failed.' };
+      return {
+        ok: false,
+        requiresAuth: res.status === 401,
+        error: json.message ?? 'Onboarding sync failed.',
+      };
     }
     return {
       ok: true,

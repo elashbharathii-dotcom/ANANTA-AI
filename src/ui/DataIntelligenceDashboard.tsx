@@ -16,10 +16,19 @@ import {
 } from '../agents/remoteCatalogClient';
 import { API_BASE_URL, apiUrl } from '../config/api';
 import { isSafeHttpUrl } from '../engine/continuity';
+import type { AuthUser } from '../domain/schemas';
 import { Button } from './primitives/Button';
 import { StatusBadge } from './primitives/StatusBadge';
 
-export function DataIntelligenceDashboard() {
+interface DataIntelligenceDashboardProps {
+  currentUser?: AuthUser | null;
+  authToken?: string | null;
+}
+
+export function DataIntelligenceDashboard({
+  currentUser = null,
+  authToken = null,
+}: DataIntelligenceDashboardProps = {}) {
   const [overview, setOverview] = useState<EnterpriseIntelligenceOverviewDTO | null>(null);
   const [duplicates, setDuplicates] = useState<
     Array<{
@@ -63,9 +72,14 @@ export function DataIntelligenceDashboard() {
     void loadData();
   }, []);
 
+  const hasInstitutionalRole =
+    currentUser?.role === 'admin' || currentUser?.role === 'data_manager';
+  const effectiveBearerToken =
+    adminToken.trim() || (hasInstitutionalRole && authToken ? authToken.trim() : '');
+
   const runAdminOperation = async (endpoint: string, label: string, body: Record<string, unknown> = {}) => {
-    if (!adminToken.trim()) {
-      setActionStatus(`Enter Admin API Token below to execute "${label}".`);
+    if (!effectiveBearerToken) {
+      setActionStatus(`Sign in as an Administrator / Authorized Data Manager or enter Admin API Token to execute "${label}".`);
       return;
     }
     setBusyAction(label);
@@ -75,7 +89,7 @@ export function DataIntelligenceDashboard() {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          authorization: `Bearer ${adminToken.trim()}`,
+          authorization: `Bearer ${effectiveBearerToken}`,
         },
         body: JSON.stringify(body),
       });

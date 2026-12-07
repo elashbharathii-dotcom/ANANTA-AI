@@ -1,8 +1,22 @@
-import { useState } from 'react';
-import { AlertTriangle, RefreshCw, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
+import { loginAccount } from '../agents/remoteCatalogClient';
 import { apiUrl } from '../config/api';
+import type { AuthUser } from '../domain/schemas';
 import { Button } from './primitives/Button';
 import { StatusBadge } from './primitives/StatusBadge';
+
+interface AdminDashboardPanelProps {
+  currentUser?: AuthUser | null;
+  authToken?: string | null;
+  onAuthenticated?: (
+    user: AuthUser,
+    token: string,
+    refreshToken?: string | null,
+    expiresAt?: string,
+    authProvider?: 'supabase' | 'google' | 'local_test',
+  ) => void;
+}
 
 interface AdminDashboardData {
   publishedOpportunities: {
@@ -109,8 +123,15 @@ interface QueueItem {
   verificationStatus: string;
 }
 
-export function AdminDashboardPanel() {
+export function AdminDashboardPanel({
+  currentUser = null,
+  authToken = null,
+  onAuthenticated,
+}: AdminDashboardPanelProps = {}) {
   const [adminToken, setAdminToken] = useState('');
+  const [instEmail, setInstEmail] = useState('');
+  const [instPassword, setInstPassword] = useState('');
+  const [instSigningIn, setInstSigningIn] = useState(false);
   const [data, setData] = useState<AdminDashboardData | null>(null);
   const [dataIntel, setDataIntel] = useState<DataIntelligenceSummary | null>(null);
   const [queueItems, setQueueItems] = useState<QueueItem[]>([]);
@@ -131,14 +152,24 @@ export function AdminDashboardPanel() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadDashboard = async () => {
+  const hasInstitutionalRole =
+    currentUser?.role === 'admin' || currentUser?.role === 'data_manager';
+  const effectiveBearerToken =
+    adminToken.trim() || (hasInstitutionalRole && authToken ? authToken.trim() : '');
+
+  const loadDashboard = useCallback(async (overrideToken?: string) => {
+    const bearer = (overrideToken ?? effectiveBearerToken).trim();
+    if (!bearer) {
+      setError('Sign in with an Administrator / Authorized Data Manager account or enter an Admin Bearer Token.');
+      return;
+    }
     setLoading(true);
     setError(null);
     setActionBanner(null);
     try {
       const headers = {
         accept: 'application/json',
-        authorization: `Bearer ${adminToken.trim()}`,
+        authorization: `Bearer ${bearer}`,
       };
       const [res, intelRes, queueRes] = await Promise.all([
         fetch(apiUrl('/api/v1/admin/dashboard'), { method: 'GET', headers }),
@@ -147,7 +178,11 @@ export function AdminDashboardPanel() {
       ]);
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { message?: string };
-        throw new Error(err.message ?? `Admin API rejected request (HTTP ${res.status}).`);
+        throw new Error(
+          res.status === 403
+            ? (err.message ?? 'Institutional administrator or authorized data-manager privileges required (HTTP 403).')
+            : (err.message ?? `Admin API rejected request (HTTP ${res.status}).`),
+        );
       }
       setData((await res.json()) as AdminDashboardData);
       if (queueRes.ok) {
@@ -162,6 +197,47 @@ export function AdminDashboardPanel() {
     } finally {
       setLoading(false);
     }
+  }, [effectiveBearerToken]);
+
+  useEffect(() => {
+    if (hasInstitutionalRole && authToken && !data && !loading) {
+      void loadDashboard(authToken);
+    }
+  }, [hasInstitutionalRole, authToken, data, loading, loadDashboard]);
+
+  const handleInstitutionalSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setActionBanner(null);
+    if (!instEmail.trim() || !instPassword) {
+      setError('Enter institutional email and password.');
+      return;
+    }
+    setInstSigningIn(true);
+    try {
+      const res = await loginAccount({ email: instEmail.trim(), password: instPassword });
+      if (!res.ok) {
+        setError(res.error || 'Incorrect institutional credentials.');
+        return;
+      }
+      if (res.data.user.role !== 'admin' && res.data.user.role !== 'data_manager') {
+        setError(
+          `Access denied: "${res.data.user.email}" has role "${res.data.user.role}". Administrator or Authorized Data Manager privileges are required.`,
+        );
+        return;
+      }
+      onAuthenticated?.(
+        res.data.user,
+        res.data.token,
+        res.data.refreshToken,
+        res.data.expiresAt,
+        res.data.authProvider,
+      );
+      setInstPassword('');
+      await loadDashboard(res.data.token);
+    } finally {
+      setInstSigningIn(false);
+    }
   };
 
   const handleQueueDecision = async (item: QueueItem, decision: 'officially_verified' | 'rejected') => {
@@ -173,7 +249,7 @@ export function AdminDashboardPanel() {
         headers: {
           'content-type': 'application/json',
           accept: 'application/json',
-          authorization: `Bearer ${adminToken.trim()}`,
+          authorization: `Bearer ${effectiveBearerToken}`,
         },
         body: JSON.stringify({
           decision,
@@ -199,7 +275,7 @@ export function AdminDashboardPanel() {
         headers: {
           'content-type': 'application/json',
           accept: 'application/json',
-          authorization: `Bearer ${adminToken.trim()}`,
+          authorization: `Bearer ${effectiveBearerToken}`,
         },
         body: JSON.stringify({ performNetworkCheck: true, respectBackoff: true }),
       });
@@ -226,7 +302,7 @@ export function AdminDashboardPanel() {
         method: 'POST',
         headers: {
           accept: 'application/json',
-          authorization: `Bearer ${adminToken.trim()}`,
+          authorization: `Bearer ${effectiveBearerToken}`,
         },
       });
       const json = (await res.json()) as {
@@ -258,7 +334,7 @@ export function AdminDashboardPanel() {
         method: 'POST',
         headers: {
           accept: 'application/json',
-          authorization: `Bearer ${adminToken.trim()}`,
+          authorization: `Bearer ${effectiveBearerToken}`,
         },
       });
       const json = (await res.json()) as {
@@ -294,7 +370,7 @@ export function AdminDashboardPanel() {
           method: 'GET',
           headers: {
             accept: 'application/json',
-            authorization: `Bearer ${adminToken.trim()}`,
+            authorization: `Bearer ${effectiveBearerToken}`,
           },
         },
       );
@@ -349,25 +425,65 @@ export function AdminDashboardPanel() {
           <StatusBadge tone="neutral">RBAC Bearer Required</StatusBadge>
         </div>
 
-        <div className="mt-4 flex flex-wrap gap-2">
-          <input
-            type="password"
-            aria-label="Admin Bearer Token"
-            value={adminToken}
-            onChange={(e) => setAdminToken(e.target.value)}
-            placeholder="Enter server ADMIN_API_TOKEN"
-            className="min-w-64 flex-1 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-3 py-2 text-sm text-[var(--color-fg)]"
-          />
-          <Button
-            variant="primary"
-            loading={loading}
-            disabled={adminToken.trim().length < 8}
-            onClick={() => void loadDashboard()}
-          >
-            <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            Load Dashboard
-          </Button>
-        </div>
+        {hasInstitutionalRole ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900">
+            <span>
+              Authenticated institutional session: <strong>{currentUser?.displayName}</strong> ({currentUser?.role})
+            </span>
+            <Button variant="primary" size="sm" loading={loading} onClick={() => void loadDashboard()}>
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Refresh Dashboard
+            </Button>
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <form
+              onSubmit={(e) => void handleInstitutionalSignIn(e)}
+              className="grid gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)]/80 p-3 sm:grid-cols-[1fr_1fr_auto]"
+            >
+              <input
+                type="email"
+                aria-label="Institutional Email"
+                value={instEmail}
+                onChange={(e) => setInstEmail(e.target.value)}
+                placeholder="admin@institution.edu"
+                className="rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-3 py-2 text-sm text-[var(--color-fg)]"
+              />
+              <input
+                type="password"
+                aria-label="Institutional Password"
+                value={instPassword}
+                onChange={(e) => setInstPassword(e.target.value)}
+                placeholder="Institutional password"
+                className="rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-3 py-2 text-sm text-[var(--color-fg)]"
+              />
+              <Button type="submit" variant="primary" loading={instSigningIn}>
+                <Lock className="h-4 w-4" aria-hidden="true" />
+                Institutional Sign In
+              </Button>
+            </form>
+
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="password"
+                aria-label="Admin Bearer Token"
+                value={adminToken}
+                onChange={(e) => setAdminToken(e.target.value)}
+                placeholder="Or enter server ADMIN_API_TOKEN"
+                className="min-w-64 flex-1 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-3 py-2 text-sm text-[var(--color-fg)]"
+              />
+              <Button
+                variant="secondary"
+                loading={loading}
+                disabled={effectiveBearerToken.length < 8}
+                onClick={() => void loadDashboard()}
+              >
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                Load Dashboard
+              </Button>
+            </div>
+          </div>
+        )}
 
         {error && (
           <div
@@ -536,7 +652,7 @@ export function AdminDashboardPanel() {
               )}
 
               <div className="space-y-3">
-                {dataIntel.datasets.map((ds) => (
+                {(dataIntel.datasets ?? []).map((ds) => (
                   <div
                     key={ds.resourceId}
                     className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-bg)] p-4 text-xs"
@@ -668,7 +784,7 @@ export function AdminDashboardPanel() {
                 </div>
               )}
 
-              {dataIntel.historicalRecords.length > 0 && (
+              {(dataIntel.historicalRecords?.length ?? 0) > 0 && (
                 <div className="overflow-x-auto pt-2">
                   <table className="w-full text-left text-xs">
                     <thead>

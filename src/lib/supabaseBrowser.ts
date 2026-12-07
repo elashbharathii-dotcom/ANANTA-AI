@@ -124,6 +124,28 @@ export function getBrowserSupabaseClient(
   return cachedBrowserClient;
 }
 
+export function subscribeBrowserAuthStateChanges(callbacks: {
+  onTokenRefreshed?: (session: { access_token: string; refresh_token?: string | null; expires_at?: number }) => void;
+  onSignedOut?: () => void;
+}): () => void {
+  const client = getBrowserSupabaseClient();
+  if (!client || typeof client.auth?.onAuthStateChange !== 'function') {
+    return () => undefined;
+  }
+  const {
+    data: { subscription },
+  } = client.auth.onAuthStateChange((event, session) => {
+    if (event === 'SIGNED_OUT') {
+      callbacks.onSignedOut?.();
+    } else if ((event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') && session?.access_token) {
+      callbacks.onTokenRefreshed?.(session);
+    }
+  });
+  return () => {
+    subscription.unsubscribe();
+  };
+}
+
 export function resetBrowserSupabaseClientForTest(): void {
   cachedBrowserClient = null;
   cachedConfigKey = null;

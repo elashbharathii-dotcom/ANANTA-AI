@@ -253,21 +253,20 @@ export async function createServerApp(options: {
       }
 
       const user = await resolveOptionalUser(req);
-      if (user && (user.role === 'admin' || allowedRoles.includes(user.role as 'admin' | 'data_manager'))) {
+      if (!user) {
+        return reply.code(401).send({
+          error: 'UNAUTHORIZED',
+          message: 'Valid authorized role session or admin bearer token required.',
+        });
+      }
+      if (user.role === 'admin' || allowedRoles.includes(user.role as 'admin' | 'data_manager')) {
         (req as FastifyRequest & { authUser?: AuthUser }).authUser = user;
         return;
       }
 
-      if (expected.length < 16 && !bearer) {
-        return reply.code(503).send({
-          error: 'ADMIN_NOT_CONFIGURED',
-          message: 'Admin token or authorized session is required.',
-        });
-      }
-
-      return reply.code(401).send({
-        error: 'UNAUTHORIZED',
-        message: 'Valid authorized role session or admin bearer token required.',
+      return reply.code(403).send({
+        error: 'FORBIDDEN_ROLE',
+        message: 'This operation requires institutional administrator or authorized data-manager privileges.',
       });
     };
   };
@@ -1990,6 +1989,12 @@ export async function createServerApp(options: {
       return reply.code(400).send({ error: 'INVALID_PREFERENCES', issues: parsed.error.issues });
     }
     const user = await resolveOptionalUser(req);
+    if (user && parsed.data.syncSubjectId && parsed.data.syncSubjectId !== user.syncSubjectId && user.role !== 'admin') {
+      return reply.code(403).send({
+        error: 'FORBIDDEN_SUBJECT_ACCESS',
+        message: 'Authenticated students can only update their own notification preferences.',
+      });
+    }
     let subjectId = user?.syncSubjectId ?? parsed.data.syncSubjectId;
     if (requireVerifiedSession) {
       const owner = await resolveOwnedSubject(req, reply, parsed.data.syncSubjectId);
@@ -2230,7 +2235,14 @@ export async function createServerApp(options: {
       if (!parsed.success) {
         return reply.code(400).send({ error: 'INVALID_EVENT' });
       }
-      let subjectId = parsed.data.syncSubjectId;
+      const optionalUser = await resolveOptionalUser(req);
+      if (optionalUser && parsed.data.syncSubjectId !== optionalUser.syncSubjectId && optionalUser.role !== 'admin') {
+        return reply.code(403).send({
+          error: 'FORBIDDEN_SUBJECT_ACCESS',
+          message: 'Authenticated users can only emit telemetry for their own account.',
+        });
+      }
+      let subjectId = optionalUser?.syncSubjectId ?? parsed.data.syncSubjectId;
       if (requireVerifiedSession) {
         const owner = await resolveOwnedSubject(req, reply, parsed.data.syncSubjectId);
         if (!owner) return;
@@ -3002,16 +3014,25 @@ export async function createServerApp(options: {
         // Non-JWT anon token format
       }
     }
+    const hasValidSupaUrl =
+      rawSupaUrl.startsWith('https://') && !rawSupaUrl.includes('your-project-ref');
+    const hasNonPlaceholderAnon =
+      Boolean(rawAnonKey) && !rawAnonKey.includes('your-supabase-');
+    const isSecretInAnonEnv =
+      rawAnonKey.startsWith('sb_secret_') ||
+      (Boolean(rawServiceKey) && rawAnonKey === rawServiceKey) ||
+      anonIsServiceRole;
     const publicClientConfig =
-      rawSupaUrl.startsWith('https://') &&
-      !rawSupaUrl.includes('your-project-ref') &&
-      Boolean(rawAnonKey) &&
-      !rawAnonKey.includes('your-supabase-') &&
-      !rawAnonKey.startsWith('sb_secret_') &&
-      rawAnonKey !== rawServiceKey &&
-      !anonIsServiceRole
+      hasValidSupaUrl && hasNonPlaceholderAnon && !isSecretInAnonEnv
         ? { supabaseUrl: rawSupaUrl, supabaseAnonKey: rawAnonKey }
         : null;
+    const publicClientStatusReason = !hasValidSupaUrl
+      ? 'SUPABASE_URL_MISSING'
+      : !hasNonPlaceholderAnon
+        ? 'ANON_KEY_MISSING'
+        : isSecretInAnonEnv
+          ? 'SERVICE_ROLE_KEY_IN_ANON_ENV'
+          : 'READY';
 
     return {
       configured: status.configured,
@@ -3025,6 +3046,7 @@ export async function createServerApp(options: {
       supportedAccountTypes: caps.supportedAccountTypes,
       productionStrictMode: caps.productionStrictMode,
       publicClientConfig,
+      publicClientStatusReason,
     };
   });
 
@@ -3116,7 +3138,7 @@ export async function createServerApp(options: {
       const optionalUser = await resolveOptionalUser(req);
       const subjectId = requireVerifiedSession
         ? (optionalUser?.syncSubjectId ?? crypto.randomUUID())
-        : (parsed.data.syncSubjectId ?? (await resolveUniversalSubject(req)));
+        : (optionalUser?.syncSubjectId ?? parsed.data.syncSubjectId ?? (await resolveUniversalSubject(req)));
       return geminiResearchAgent.researchQuery({
         traceId: `res_${Date.now()}`,
         query: parsed.data.query,
@@ -3285,7 +3307,13 @@ export async function createServerApp(options: {
       });
     }
     const optionalUser = await resolveOptionalUser(req);
-    let effectiveSubjectId = parsed.data.syncSubjectId;
+    if (optionalUser && parsed.data.syncSubjectId !== optionalUser.syncSubjectId && optionalUser.role !== 'admin') {
+      return reply.code(403).send({
+        error: 'FORBIDDEN_SUBJECT_ACCESS',
+        message: 'Authenticated students can only confirm documents for their own vault.',
+      });
+    }
+    let effectiveSubjectId = optionalUser?.syncSubjectId ?? parsed.data.syncSubjectId;
     if (requireVerifiedSession) {
       const owner = await resolveOwnedSubject(req, reply, parsed.data.syncSubjectId);
       if (!owner) return;
@@ -3313,7 +3341,7 @@ export async function createServerApp(options: {
       ],
     );
     const reEval = await eligibilityRepo.evaluateAndPersistForStudent({
-      syncSubjectId: d.syncSubjectId,
+      syncSubjectId: effectiveSubjectId,
       userId: optionalUser?.userId ?? null,
       triggerEvent: 'document_updated',
     });

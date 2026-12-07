@@ -120,7 +120,7 @@ describe('ANANTA AI 2.0 — Auth RBAC, Curated Scholarship Catalog, Notification
       url: '/api/v1/admin/verification-queue',
       headers: { authorization: `Bearer ${loginBody.token}` },
     });
-    expect(adminDenied.statusCode).toBe(401);
+    expect(adminDenied.statusCode).toBe(403);
 
     // Logout revokes token immediately
     const logoutRes = await app.inject({

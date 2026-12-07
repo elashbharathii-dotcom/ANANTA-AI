@@ -265,7 +265,7 @@ describe('ANANTA AI 2.0 Stage 1: Unified Supabase Auth, Google OAuth, Onboarding
       url: '/api/v1/admin/verification-queue',
       headers: { authorization: `Bearer ${regBody.token}` },
     });
-    expect(forbiddenAdmin.statusCode).toBe(401);
+    expect(forbiddenAdmin.statusCode).toBe(403);
 
     // 4. Google OAuth authorize URL + PKCE code callback exchange
     const urlRes = await app.inject({ method: 'GET', url: '/api/v1/auth/google/url' });
