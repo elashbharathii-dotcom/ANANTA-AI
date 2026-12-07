@@ -98,11 +98,28 @@ export function createSupabaseAdminClient(
 }
 
 export function createSupabaseAuthClient(
-  env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_ANON_KEY'>,
+  env: Pick<AppEnv, 'SUPABASE_URL' | 'SUPABASE_ANON_KEY'> & Partial<Pick<AppEnv, 'SUPABASE_SERVICE_ROLE_KEY'>>,
 ): SupabaseClient | null {
   const rawUrl = (env.SUPABASE_URL ?? '').trim();
   const rawAnon = (env.SUPABASE_ANON_KEY ?? '').trim();
+  const rawService = (env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
   if (isPlaceholderOrEmpty(rawUrl) || isPlaceholderOrEmpty(rawAnon)) {
+    return null;
+  }
+  let anonIsServiceRole = false;
+  const parts = rawAnon.split('.');
+  if (parts.length === 3 && parts[1]) {
+    try {
+      const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { role?: unknown };
+      anonIsServiceRole = claims.role === 'service_role';
+    } catch {
+      // Non-JWT publishable token format
+    }
+  }
+  if (rawAnon.startsWith('sb_secret_') || (Boolean(rawService) && rawAnon === rawService) || anonIsServiceRole) {
+    console.warn(
+      '[ANANTA-AUTH] Refusing to initialize public supabaseAuthClient: SUPABASE_ANON_KEY contains a secret/service_role key.',
+    );
     return null;
   }
   return createClient(rawUrl, rawAnon, {

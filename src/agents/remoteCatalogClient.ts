@@ -12,6 +12,7 @@ import {
   getBrowserSupabaseClient,
   setRuntimePublicSupabaseConfig,
   subscribeBrowserAuthStateChanges,
+  syncBrowserSupabaseSession,
   type PublicSupabaseConfig,
 } from '../lib/supabaseBrowser';
 import type { DeadlineFilter } from './discoveryAgent';
@@ -311,6 +312,9 @@ export function persistAuthSession(session: AuthSessionResponse | PersistedAuthS
       window.sessionStorage.setItem('ananta_refresh_token', payload.refreshToken);
     } else {
       window.sessionStorage.removeItem('ananta_refresh_token');
+    }
+    if (payload.authProvider === 'supabase' || payload.authProvider === 'google') {
+      void syncBrowserSupabaseSession(payload.token, payload.refreshToken);
     }
   } catch {
     // Ignore storage write errors in private/restricted browsers
@@ -641,6 +645,14 @@ function cleanOAuthCallbackUrl(targetHash: '#/dashboard' | '#/discover'): void {
   } catch {
     // Ignore history cleanup errors in non-browser harnesses
   }
+}
+
+export function hasPendingOAuthCallbackInUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  const searchParams = new URLSearchParams(window.location.search);
+  if (searchParams.has('code') || searchParams.has('error')) return true;
+  const hashRaw = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+  return hashRaw.includes('access_token=') || hashRaw.includes('error=');
 }
 
 /**

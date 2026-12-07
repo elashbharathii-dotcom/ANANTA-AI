@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { loadEnv } from '../src/config/env.js';
 import {
   createSupabaseAdminClient,
+  createSupabaseAuthClient,
   getSupabaseAdminClient,
   probeSupabaseHealth,
   resetCachedSupabaseClientForTest,
@@ -104,5 +105,29 @@ describe('Supabase Backend Environment Configuration & Reusable Admin Client', (
     const throwRes = await probeSupabaseHealth(throwClient);
     expect(throwRes.reachable).toBe(false);
     expect(throwRes.error).toBe('fetch failed');
+  });
+
+  it('refuses initializing public supabaseAuthClient with sb_secret_ or matching service_role keys', () => {
+    expect(
+      createSupabaseAuthClient({
+        SUPABASE_URL: 'https://rrbnbvywoaydeqendwis.supabase.co',
+        SUPABASE_ANON_KEY: 'sb_secret_accidental_paste_value',
+      }),
+    ).toBeNull();
+
+    expect(
+      createSupabaseAuthClient({
+        SUPABASE_URL: 'https://rrbnbvywoaydeqendwis.supabase.co',
+        SUPABASE_ANON_KEY: 'shared-secret-token',
+        SUPABASE_SERVICE_ROLE_KEY: 'shared-secret-token',
+      }),
+    ).toBeNull();
+
+    const validPublic = createSupabaseAuthClient({
+      SUPABASE_URL: 'https://rrbnbvywoaydeqendwis.supabase.co',
+      SUPABASE_ANON_KEY: 'sb_publishable_valid_anon_key',
+      SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_different_server_key',
+    });
+    expect(validPublic).not.toBeNull();
   });
 });

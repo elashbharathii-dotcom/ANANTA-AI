@@ -556,5 +556,16 @@ describe('Supabase OAuth PKCE Singleton & Strict-Mode Callback Flow', () => {
 
     await waitFor(() => expect(onAdminAuthed).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByText('529')).toBeInTheDocument());
+
+    // 5. Same-URL singleton re-check: calling getBrowserSupabaseClient with another anon key on the same URL reuses the single instance
+    const clientFirst = getBrowserSupabaseClient({
+      supabaseUrl: mockSupabaseUrl,
+      supabaseAnonKey: mockAnonJwt,
+    });
+    const clientSecond = getBrowserSupabaseClient({
+      supabaseUrl: mockSupabaseUrl,
+      supabaseAnonKey: 'sb_publishable_rotated_key_value',
+    });
+    expect(clientFirst).toBe(clientSecond);
   });
 });

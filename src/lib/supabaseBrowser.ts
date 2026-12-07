@@ -6,9 +6,33 @@ export interface PublicSupabaseConfig {
   supabaseAnonKey: string;
 }
 
+export interface BrowserAuthStateCallbacks {
+  onTokenRefreshed?: (session: { access_token: string; refresh_token?: string | null; expires_at?: number }) => void;
+  onSignedOut?: () => void;
+}
+
 let cachedBrowserClient: SupabaseClient | null = null;
+let cachedSupabaseUrl: string | null = null;
 let cachedConfigKey: string | null = null;
 let cachedRuntimeConfig: PublicSupabaseConfig | null = null;
+let boundSubscription: { unsubscribe: () => void } | null = null;
+const activeListeners = new Set<BrowserAuthStateCallbacks>();
+
+function attachAuthStateSubscription(client: SupabaseClient): void {
+  if (boundSubscription || typeof client.auth?.onAuthStateChange !== 'function') return;
+  const {
+    data: { subscription },
+  } = client.auth.onAuthStateChange((event, session) => {
+    for (const cb of activeListeners) {
+      if (event === 'SIGNED_OUT') {
+        cb.onSignedOut?.();
+      } else if ((event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') && session?.access_token) {
+        cb.onTokenRefreshed?.(session);
+      }
+    }
+  });
+  boundSubscription = subscription;
+}
 
 function decodeJwtRole(token: string): string | null {
   const parts = token.split('.');
@@ -108,10 +132,15 @@ export function getBrowserSupabaseClient(
   }
 
   const nextKey = `${resolved.supabaseUrl}::${resolved.supabaseAnonKey}`;
-  if (cachedBrowserClient && cachedConfigKey === nextKey) {
+  if (cachedBrowserClient && (cachedConfigKey === nextKey || cachedSupabaseUrl === resolved.supabaseUrl)) {
     return cachedBrowserClient;
   }
 
+  if (boundSubscription) {
+    boundSubscription.unsubscribe();
+    boundSubscription = null;
+  }
+  cachedSupabaseUrl = resolved.supabaseUrl;
   cachedConfigKey = nextKey;
   cachedBrowserClient = createClient(resolved.supabaseUrl, resolved.supabaseAnonKey, {
     auth: {
@@ -121,33 +150,46 @@ export function getBrowserSupabaseClient(
       flowType: 'pkce',
     },
   });
+  attachAuthStateSubscription(cachedBrowserClient);
   return cachedBrowserClient;
 }
 
-export function subscribeBrowserAuthStateChanges(callbacks: {
-  onTokenRefreshed?: (session: { access_token: string; refresh_token?: string | null; expires_at?: number }) => void;
-  onSignedOut?: () => void;
-}): () => void {
+export async function syncBrowserSupabaseSession(
+  accessToken: string,
+  refreshToken?: string | null,
+): Promise<void> {
+  if (!accessToken.trim() || !refreshToken?.trim()) return;
   const client = getBrowserSupabaseClient();
-  if (!client || typeof client.auth?.onAuthStateChange !== 'function') {
-    return () => undefined;
+  if (!client || typeof client.auth?.setSession !== 'function') return;
+  try {
+    await client.auth.setSession({
+      access_token: accessToken.trim(),
+      refresh_token: refreshToken.trim(),
+    });
+  } catch {
+    // Ignore when backend uses synthetic/local tokens in non-Supabase test harnesses
   }
-  const {
-    data: { subscription },
-  } = client.auth.onAuthStateChange((event, session) => {
-    if (event === 'SIGNED_OUT') {
-      callbacks.onSignedOut?.();
-    } else if ((event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') && session?.access_token) {
-      callbacks.onTokenRefreshed?.(session);
-    }
-  });
+}
+
+export function subscribeBrowserAuthStateChanges(callbacks: BrowserAuthStateCallbacks): () => void {
+  activeListeners.add(callbacks);
+  const client = getBrowserSupabaseClient();
+  if (client) {
+    attachAuthStateSubscription(client);
+  }
   return () => {
-    subscription.unsubscribe();
+    activeListeners.delete(callbacks);
   };
 }
 
 export function resetBrowserSupabaseClientForTest(): void {
+  if (boundSubscription) {
+    boundSubscription.unsubscribe();
+    boundSubscription = null;
+  }
+  activeListeners.clear();
   cachedBrowserClient = null;
+  cachedSupabaseUrl = null;
   cachedConfigKey = null;
   cachedRuntimeConfig = null;
 }

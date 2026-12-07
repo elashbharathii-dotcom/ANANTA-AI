@@ -36,6 +36,7 @@ import {
   fetchSavedOpportunitiesRemote,
   fetchStudentOnboardingProfile,
   fetchVerifiedCatalogFromBackend,
+  hasPendingOAuthCallbackInUrl,
   loadPersistedAuthSession,
   logoutAccount,
   persistAuthSession,
@@ -176,6 +177,9 @@ export function App() {
   const [authExpiresAt, setAuthExpiresAt] = useState<string | null>(() => {
     return loadPersistedAuthSession()?.expiresAt ?? null;
   });
+  const [oauthCallbackPending, setOauthCallbackPending] = useState<boolean>(() =>
+    hasPendingOAuthCallbackInUrl(),
+  );
   const [chatInitialPrompt, setChatInitialPrompt] = useState<string | null>(null);
   const [chatOpportunityId, setChatOpportunityId] = useState<string | undefined>(undefined);
   const [headerSearchQuery, setHeaderSearchQuery] = useState('');
@@ -321,7 +325,9 @@ export function App() {
     let active = true;
     void completeGoogleOAuthRedirectCallback()
       .then((outcome) => {
-        if (!active || outcome.status === 'none') return;
+        if (!active) return;
+        setOauthCallbackPending(false);
+        if (outcome.status === 'none') return;
         if (outcome.status === 'success') {
           setCurrentUser(outcome.data.user);
           setAuthToken(outcome.data.token);
@@ -339,6 +345,7 @@ export function App() {
       })
       .catch(() => {
         if (!active) return;
+        setOauthCallbackPending(false);
         setAuthExternalError('Unable to complete Google OAuth verification. Please try again.');
         setAuthModalOpen(true);
       });
@@ -348,7 +355,7 @@ export function App() {
   }, [pushToast]);
 
   useEffect(() => {
-    if (!authToken) return;
+    if (!authToken || oauthCallbackPending) return;
     let active = true;
     void fetch(apiUrl('/api/v1/auth/me'), {
       headers: { authorization: `Bearer ${authToken}`, accept: 'application/json' },
@@ -395,7 +402,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [authToken, pushToast]);
+  }, [authToken, oauthCallbackPending, pushToast]);
 
   useEffect(() => {
     if (!authToken || !authExpiresAt) return;
