@@ -118,13 +118,25 @@ export async function withDbRetry<T>(
   throw lastError;
 }
 
+const RLS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 async function applyRlsSettings(tx: SqlExecutor, ctx: RlsSessionContext): Promise<void> {
+  const safeSubjectId =
+    ctx.syncSubjectId && RLS_UUID_RE.test(ctx.syncSubjectId.trim())
+      ? ctx.syncSubjectId.trim()
+      : '';
+  const safeUserId =
+    ctx.userId && RLS_UUID_RE.test(ctx.userId.trim()) ? ctx.userId.trim() : '';
+
   await tx.query(
     `SELECT
+       set_config('request.jwt.claims', '', true),
+       set_config('request.jwt.claim.sub', '', true),
+       set_config('request.jwt.claim.role', '', true),
        set_config('app.current_role', $1, true),
        set_config('app.current_sync_subject_id', $2, true),
        set_config('app.current_user_id', $3, true)`,
-    [ctx.role, ctx.syncSubjectId ?? '', ctx.userId ?? ''],
+    [ctx.role, safeSubjectId, safeUserId],
   );
 }
 

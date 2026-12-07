@@ -444,6 +444,87 @@ export async function createServerApp(options: {
     };
   });
 
+  const normalizePayloadKey = (key: string): string =>
+    key.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+
+  const FORBIDDEN_PRIVILEGED_PROFILE_KEYS = new Set([
+    'role',
+    'roles',
+    'userrole',
+    'adminrole',
+    'permissions',
+    'permission',
+    'scopes',
+    'scope',
+    'grants',
+    'accountstatus',
+    'status',
+    'isadmin',
+    'admin',
+    'issuperadmin',
+    'superadmin',
+    'issuperuser',
+    'superuser',
+    'emailverified',
+    'verified',
+    'isverified',
+    'accesslevel',
+    'privilegelevel',
+    'privilege',
+    'privileges',
+    'privileged',
+    'claims',
+    'appmetadata',
+    'sessionrevokedbefore',
+    'authprovider',
+    'lastoauthprovider',
+    'userid',
+    'ownerid',
+    'supabaseuserid',
+    'profileid',
+    'syncsubjectid',
+  ]);
+
+  const findPrivilegedFieldInPayload = (
+    payload: unknown,
+    opts?: { allowStudentRole?: boolean; allowTopLevelSyncSubjectId?: boolean },
+    depth = 0,
+  ): string | null => {
+    if (!payload || typeof payload !== 'object' || depth > 4) {
+      return null;
+    }
+    if (Array.isArray(payload)) {
+      for (const item of payload) {
+        const nested = findPrivilegedFieldInPayload(item, opts, depth + 1);
+        if (nested) return nested;
+      }
+      return null;
+    }
+    for (const [key, val] of Object.entries(payload as Record<string, unknown>)) {
+      const normalized = normalizePayloadKey(key);
+      if (FORBIDDEN_PRIVILEGED_PROFILE_KEYS.has(normalized)) {
+        if (opts?.allowStudentRole && normalized === 'role' && val === 'student') {
+          continue;
+        }
+        // Only exact camelCase top-level `syncSubjectId` is tolerated (and still verified against session ownership)
+        // for existing frontend onboarding client payloads; `sync_subject_id` and nested ownership IDs are rejected.
+        if (
+          opts?.allowTopLevelSyncSubjectId &&
+          depth === 0 &&
+          key === 'syncSubjectId'
+        ) {
+          continue;
+        }
+        return key;
+      }
+      if (val && typeof val === 'object') {
+        const nested = findPrivilegedFieldInPayload(val, opts, depth + 1);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  };
+
   // Authentication & Session Routes (RBAC)
   const RegisterSchema = z.object({
     email: z.string().email().max(160),
@@ -458,6 +539,15 @@ export async function createServerApp(options: {
     '/api/v1/auth/register',
     { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async (req, reply) => {
+      const privilegedRegisterField = findPrivilegedFieldInPayload(req.body, {
+        allowStudentRole: true,
+      });
+      if (privilegedRegisterField) {
+        return reply.code(403).send({
+          error: 'PRIVILEGED_ROLE_REGISTRATION_FORBIDDEN',
+          message: 'Public users cannot register themselves with privileged roles, permissions, or account status.',
+        });
+      }
       const parsed = RegisterSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
         return reply.code(400).send({ error: 'INVALID_REGISTRATION', issues: parsed.error.issues });
@@ -788,71 +878,157 @@ export async function createServerApp(options: {
     disabilityType: z.string().max(80).nullable().optional(),
   });
 
-  app.get('/api/v1/student/profile', async (req, reply) => {
-    const optionalUser = await resolveOptionalUser(req);
-    const querySubject = (req.query as { syncSubjectId?: string })?.syncSubjectId;
-    if (requireVerifiedSession && !optionalUser) {
-      return reply.code(401).send({
+  const extractStringField = (obj: unknown, key: string): string | null => {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    const val = (obj as Record<string, unknown>)[key];
+    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+  };
+
+  const resolveAuthenticatedProfileOwner = async (
+    req: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<{ user: AuthUser; userId: string; syncSubjectId: string } | null> => {
+    const user = await resolveOptionalUser(req);
+    if (!user) {
+      void reply.code(401).send({
         error: 'SESSION_AUTH_REQUIRED',
-        message: 'Authenticated bearer session is required in production mode.',
+        message: 'Authenticated bearer session is required.',
       });
+      return null;
     }
-    if (optionalUser && querySubject && querySubject !== optionalUser.syncSubjectId) {
-      return reply.code(403).send({
+
+    const params = req.params as Record<string, unknown> | undefined;
+    const query = req.query as Record<string, unknown> | undefined;
+    const headerSubjectRaw = req.headers['x-sync-subject-id'];
+    const headerSubject =
+      typeof headerSubjectRaw === 'string' && headerSubjectRaw.trim().length > 0
+        ? headerSubjectRaw.trim()
+        : null;
+
+    if (headerSubject && headerSubject !== user.syncSubjectId) {
+      void reply.code(403).send({
         error: 'FORBIDDEN_PROFILE_ACCESS',
-        message: 'Authenticated students can only read their own profile.',
+        message: 'Authenticated students can only read or modify their own profile.',
       });
+      return null;
     }
-    const subjectId = optionalUser?.syncSubjectId ?? querySubject;
-    if (!subjectId || !z.string().uuid().safeParse(subjectId).success) {
-      return reply.code(400).send({ error: 'SYNC_SUBJECT_OR_LOGIN_REQUIRED' });
+
+    const paramSubjectId = extractStringField(params, 'subjectId');
+    if (paramSubjectId && paramSubjectId !== user.syncSubjectId) {
+      void reply.code(403).send({
+        error: 'FORBIDDEN_PROFILE_ACCESS',
+        message: 'Authenticated students can only read or modify their own profile.',
+      });
+      return null;
     }
-    const res = await db.query<{
-      sync_subject_id: string;
-      full_name: string | null;
-      email: string | null;
-      date_of_birth: string | Date | null;
-      age: number | null;
-      state_code: string | null;
-      domicile_state: string | null;
-      district: string | null;
-      annual_household_income_inr: string | number | null;
-      family_income_range: string | null;
-      education_level: string | null;
-      course_type: string | null;
-      course_name: string | null;
-      institution_name: string | null;
-      social_category: string | null;
-      eligibility_categories: string[] | null;
-      scholarship_interests: string[] | null;
-      gender: string | null;
-      academic_score_percent: string | number | null;
-      disability_status: boolean | null;
-      disability_percent: number | null;
-      disability_type: string | null;
-      consent_granted: boolean;
-      is_minor: boolean | null;
-      guardian_consent_granted: boolean | null;
-      guardian_consent_at: string | Date | null;
-      guardian_relation: string | null;
-      guardian_occupation: string | null;
-      family_members_count: number | null;
-      preferred_language: string | null;
-      contact_phone: string | null;
-      academic_year: string | null;
-      board_or_university: string | null;
-      family_circumstances: string[] | null;
-      document_readiness: Record<string, string> | string | null;
-      data_processing_consent: boolean | null;
-      ai_assistance_consent: boolean | null;
-      document_processing_consent: boolean | null;
-      profile_completion_percent: number | null;
-      onboarding_step: number;
-      onboarding_completed: boolean;
-      updated_at: string | Date;
-    }>(
-      `SELECT * FROM student_profiles WHERE sync_subject_id = $1 LIMIT 1`,
-      [subjectId],
+
+    const subjectCandidates = [
+      extractStringField(params, 'syncSubjectId'),
+      extractStringField(query, 'syncSubjectId'),
+      extractStringField(query, 'sync_subject_id'),
+      extractStringField(req.body, 'syncSubjectId'),
+      extractStringField(req.body, 'sync_subject_id'),
+    ];
+    for (const candidate of subjectCandidates) {
+      if (candidate && candidate !== user.syncSubjectId) {
+        void reply.code(403).send({
+          error: 'FORBIDDEN_PROFILE_ACCESS',
+          message: 'Authenticated students can only read or modify their own profile.',
+        });
+        return null;
+      }
+    }
+
+    const userCandidates = [
+      extractStringField(params, 'userId'),
+      extractStringField(query, 'userId'),
+      extractStringField(query, 'user_id'),
+      extractStringField(query, 'ownerId'),
+      extractStringField(query, 'owner_id'),
+      extractStringField(req.body, 'userId'),
+      extractStringField(req.body, 'user_id'),
+      extractStringField(req.body, 'ownerId'),
+      extractStringField(req.body, 'owner_id'),
+      extractStringField(req.body, 'supabaseUserId'),
+      extractStringField(req.body, 'supabase_user_id'),
+    ];
+    for (const candidate of userCandidates) {
+      if (candidate && candidate !== user.userId) {
+        void reply.code(403).send({
+          error: 'FORBIDDEN_PROFILE_ACCESS',
+          message: 'Authenticated students can only read or modify their own profile.',
+        });
+        return null;
+      }
+    }
+
+    // Ownership identity comes strictly from the verified server-side session token.
+    return {
+      user,
+      userId: user.userId,
+      syncSubjectId: user.syncSubjectId,
+    };
+  };
+
+  type StudentProfileRow = {
+    sync_subject_id: string;
+    full_name: string | null;
+    email: string | null;
+    date_of_birth: string | Date | null;
+    age: number | null;
+    state_code: string | null;
+    domicile_state: string | null;
+    district: string | null;
+    annual_household_income_inr: string | number | null;
+    family_income_range: string | null;
+    education_level: string | null;
+    course_type: string | null;
+    course_name: string | null;
+    institution_name: string | null;
+    social_category: string | null;
+    eligibility_categories: string[] | null;
+    scholarship_interests: string[] | null;
+    gender: string | null;
+    academic_score_percent: string | number | null;
+    disability_status: boolean | null;
+    disability_percent: number | null;
+    disability_type: string | null;
+    consent_granted: boolean;
+    is_minor: boolean | null;
+    guardian_consent_granted: boolean | null;
+    guardian_consent_at: string | Date | null;
+    guardian_relation: string | null;
+    guardian_occupation: string | null;
+    family_members_count: number | null;
+    preferred_language: string | null;
+    contact_phone: string | null;
+    academic_year: string | null;
+    board_or_university: string | null;
+    family_circumstances: string[] | null;
+    document_readiness: Record<string, string> | string | null;
+    data_processing_consent: boolean | null;
+    ai_assistance_consent: boolean | null;
+    document_processing_consent: boolean | null;
+    profile_completion_percent: number | null;
+    onboarding_step: number;
+    onboarding_completed: boolean;
+    updated_at: string | Date;
+  };
+
+  const handleReadStudentProfile = async (req: FastifyRequest, reply: FastifyReply) => {
+    const owner = await resolveAuthenticatedProfileOwner(req, reply);
+    if (!owner) return;
+
+    const subjectId = owner.syncSubjectId;
+    const res = await db.withRlsContext(
+      { role: 'authenticated', syncSubjectId: owner.syncSubjectId, userId: owner.userId },
+      async (tx) => {
+        await tx.exec('SET LOCAL ROLE ananta_authenticated');
+        return tx.query<StudentProfileRow>(
+          `SELECT * FROM student_profiles WHERE sync_subject_id = $1 LIMIT 1`,
+          [subjectId],
+        );
+      },
     );
     const r = res.rows[0];
     if (!r) {
@@ -948,32 +1124,37 @@ export async function createServerApp(options: {
         updatedAt: new Date(r.updated_at).toISOString(),
       },
     };
-  });
+  };
 
-  app.post('/api/v1/student/onboarding', async (req, reply) => {
+  app.get('/api/v1/student/profile', handleReadStudentProfile);
+  app.get('/api/v1/student/profile/:subjectId', handleReadStudentProfile);
+
+  const handleUpsertStudentProfile = async (req: FastifyRequest, reply: FastifyReply) => {
+    const owner = await resolveAuthenticatedProfileOwner(req, reply);
+    if (!owner) return;
+
+    const privilegedField = findPrivilegedFieldInPayload(req.body, {
+      allowTopLevelSyncSubjectId: true,
+    });
+    if (privilegedField) {
+      return reply.code(403).send({
+        error: 'PRIVILEGED_FIELD_MODIFICATION_FORBIDDEN',
+        message: 'Students cannot modify privileged fields including role, permissions, ownership identifiers, or account status.',
+      });
+    }
+
     const parsed = OnboardingPayloadSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({ error: 'INVALID_ONBOARDING_INPUT', issues: parsed.error.issues });
     }
-    const optionalUser = await resolveOptionalUser(req);
-    if (requireVerifiedSession && !optionalUser) {
-      return reply.code(401).send({
-        error: 'SESSION_AUTH_REQUIRED',
-        message: 'Authenticated bearer session is required in production mode.',
-      });
-    }
-    if (optionalUser && parsed.data.syncSubjectId && parsed.data.syncSubjectId !== optionalUser.syncSubjectId) {
-      return reply.code(403).send({
-        error: 'FORBIDDEN_PROFILE_ACCESS',
-        message: 'Authenticated students can only modify their own profile.',
-      });
-    }
-    const subjectId = optionalUser?.syncSubjectId ?? parsed.data.syncSubjectId;
-    if (!subjectId) {
-      return reply.code(400).send({ error: 'SYNC_SUBJECT_OR_LOGIN_REQUIRED' });
-    }
+    const subjectId = owner.syncSubjectId;
 
     const d = parsed.data;
+    const rawBodyObj =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const explicitConsentFalse = rawBodyObj.consentGranted === false;
     const effectiveDataConsent = d.dataProcessingConsent ?? d.consentGranted;
     const hasSensitiveFields =
       d.annualHouseholdIncomeInr !== undefined ||
@@ -987,13 +1168,6 @@ export async function createServerApp(options: {
       d.disabilityPercent !== undefined ||
       d.disabilityType !== undefined;
 
-    if (hasSensitiveFields && (!d.consentGranted || !effectiveDataConsent)) {
-      return reply.code(403).send({
-        error: 'CONSENT_REQUIRED',
-        message: 'Explicit data-processing consent is required before saving sensitive family, income, category, or disability details.',
-      });
-    }
-
     let computedAge = d.age ?? null;
     if (computedAge === null && d.dateOfBirth) {
       const dobYear = Number(d.dateOfBirth.slice(0, 4));
@@ -1003,46 +1177,258 @@ export async function createServerApp(options: {
       }
     }
 
-    const existingRowRes = await db.query<{
-      full_name: string | null;
-      email: string | null;
-      date_of_birth: string | Date | null;
-      age: number | null;
-      state_code: string | null;
-      domicile_state: string | null;
-      district: string | null;
-      preferred_language: string | null;
-      education_level: string | null;
-      institution_name: string | null;
-      course_type: string | null;
-      course_name: string | null;
-      academic_year: string | null;
-      board_or_university: string | null;
-      academic_score_percent: string | number | null;
-      family_income_range: string | null;
-      annual_household_income_inr: string | number | null;
-      family_circumstances: string[] | null;
-      social_category: string | null;
-      eligibility_categories: string[] | null;
-      scholarship_interests: string[] | null;
-      document_readiness: Record<string, string> | string | null;
-      consent_granted: boolean;
-      data_processing_consent: boolean | null;
-      is_minor: boolean | null;
-      guardian_consent_granted: boolean | null;
-    }>(
-      `SELECT * FROM student_profiles WHERE sync_subject_id = $1 LIMIT 1`,
-      [subjectId],
-    );
-    const prev = existingRowRes.rows[0];
-    const effectiveAge = computedAge ?? prev?.age ?? null;
-    const isMinor = effectiveAge !== null ? effectiveAge < 18 : Boolean(prev?.is_minor);
+    const upsertOutcome = await db.withRlsContext(
+      { role: 'authenticated', syncSubjectId: owner.syncSubjectId, userId: owner.userId },
+      async (tx) => {
+        await tx.exec('SET LOCAL ROLE ananta_authenticated');
+        const existingRowRes = await tx.query<{
+          full_name: string | null;
+          email: string | null;
+          date_of_birth: string | Date | null;
+          age: number | null;
+          state_code: string | null;
+          domicile_state: string | null;
+          district: string | null;
+          preferred_language: string | null;
+          education_level: string | null;
+          institution_name: string | null;
+          course_type: string | null;
+          course_name: string | null;
+          academic_year: string | null;
+          board_or_university: string | null;
+          academic_score_percent: string | number | null;
+          family_income_range: string | null;
+          annual_household_income_inr: string | number | null;
+          family_circumstances: string[] | null;
+          social_category: string | null;
+          eligibility_categories: string[] | null;
+          scholarship_interests: string[] | null;
+          document_readiness: Record<string, string> | string | null;
+          consent_granted: boolean;
+          data_processing_consent: boolean | null;
+          is_minor: boolean | null;
+          guardian_consent_granted: boolean | null;
+          onboarding_step: number;
+          onboarding_completed: boolean;
+        }>(
+          `SELECT * FROM student_profiles WHERE sync_subject_id = $1 LIMIT 1`,
+          [subjectId],
+        );
+        const prev = existingRowRes.rows[0];
+        const prevConsentReady = Boolean(prev?.consent_granted && prev?.data_processing_consent);
+        const requestConsentReady = Boolean(d.consentGranted && effectiveDataConsent);
+        const canMutateSensitive =
+          requestConsentReady ||
+          (prevConsentReady && !explicitConsentFalse && d.dataProcessingConsent !== false);
 
-    if (
-      isMinor &&
-      (hasSensitiveFields || d.markComplete) &&
-      (!d.guardianConsentGranted && !prev?.guardian_consent_granted || !d.consentGranted && !prev?.consent_granted)
-    ) {
+        if (hasSensitiveFields && !canMutateSensitive) {
+          return { blocked: 'CONSENT_REQUIRED' as const };
+        }
+
+        const effectiveAge = computedAge ?? prev?.age ?? null;
+        const isMinor = effectiveAge !== null ? effectiveAge < 18 : Boolean(prev?.is_minor);
+        const effectiveGuardianConsent = Boolean(
+          prev?.guardian_consent_granted || d.guardianConsentGranted,
+        );
+
+        if (
+          isMinor &&
+          (hasSensitiveFields || d.markComplete) &&
+          (!effectiveGuardianConsent || !canMutateSensitive)
+        ) {
+          return { blocked: 'GUARDIAN_CONSENT_REQUIRED' as const };
+        }
+
+        const effectiveFullName = d.fullName ?? prev?.full_name ?? owner.user.displayName ?? null;
+        const effectiveEmail = d.email ?? prev?.email ?? owner.user.email ?? null;
+        const mergedDocReadiness = {
+          ...(typeof prev?.document_readiness === 'string'
+            ? (JSON.parse(prev.document_readiness) as Record<string, string>)
+            : (prev?.document_readiness ?? {})),
+          ...(d.documentReadiness ?? {}),
+        };
+        const mergedDob =
+          d.dateOfBirth ??
+          (prev?.date_of_birth ? new Date(prev.date_of_birth).toISOString().slice(0, 10) : null);
+
+        const completionPercent = computeProfileCompletionPercent({
+          fullName: effectiveFullName,
+          dateOfBirth: mergedDob,
+          age: effectiveAge,
+          stateCode: d.stateCode ?? prev?.state_code,
+          domicileState: d.domicileState ?? prev?.domicile_state,
+          district: d.district ?? prev?.district,
+          preferredLanguage: d.preferredLanguage ?? prev?.preferred_language ?? 'en',
+          educationLevel: d.educationLevel ?? prev?.education_level,
+          institutionName: d.institutionName ?? prev?.institution_name,
+          courseType: d.courseType ?? prev?.course_type,
+          courseName: d.courseName ?? prev?.course_name,
+          academicYear: d.academicYear ?? prev?.academic_year,
+          boardOrUniversity: d.boardOrUniversity ?? prev?.board_or_university,
+          academicScorePercent:
+            d.academicScorePercent ??
+            (prev?.academic_score_percent !== null && prev?.academic_score_percent !== undefined
+              ? Number(prev.academic_score_percent)
+              : null),
+          familyIncomeRange: d.familyIncomeRange ?? prev?.family_income_range,
+          annualHouseholdIncomeInr:
+            d.annualHouseholdIncomeInr ??
+            (prev?.annual_household_income_inr !== null && prev?.annual_household_income_inr !== undefined
+              ? Number(prev.annual_household_income_inr)
+              : null),
+          familyCircumstances:
+            d.familyCircumstances && d.familyCircumstances.length > 0
+              ? d.familyCircumstances
+              : (prev?.family_circumstances ?? []),
+          socialCategory: d.socialCategory ?? prev?.social_category,
+          eligibilityCategories:
+            d.eligibilityCategories && d.eligibilityCategories.length > 0
+              ? d.eligibilityCategories
+              : (prev?.eligibility_categories ?? []),
+          scholarshipInterests:
+            d.scholarshipInterests && d.scholarshipInterests.length > 0
+              ? d.scholarshipInterests
+              : (prev?.scholarship_interests ?? []),
+          documentReadiness: mergedDocReadiness,
+          consentGranted: Boolean(prev?.consent_granted || d.consentGranted),
+          dataProcessingConsent: Boolean(prev?.data_processing_consent || effectiveDataConsent),
+          isMinor,
+          guardianConsentGranted: effectiveGuardianConsent,
+        });
+
+        await tx.query(
+          `INSERT INTO student_profiles (
+             sync_subject_id, user_id, full_name, email, contact_phone, preferred_language,
+             date_of_birth, age, is_minor,
+             guardian_consent_granted, guardian_consent_at, guardian_relation, guardian_occupation, family_members_count,
+             state_code, domicile_state, district,
+             annual_household_income_inr, family_income_range, family_circumstances,
+             education_level, course_type, course_name, academic_year, board_or_university, institution_name,
+             social_category, eligibility_categories, scholarship_interests, document_readiness,
+             gender, academic_score_percent, disability_status, disability_percent, disability_type,
+             consent_granted, data_processing_consent, ai_assistance_consent, document_processing_consent,
+             profile_completion_percent, onboarding_step, onboarding_completed, onboarding_completed_at, updated_at
+           ) VALUES (
+             $1, $2, $3, $4, $32, COALESCE($33, 'en'),
+             $5::date, $6, $27,
+             $28, CASE WHEN $28 THEN NOW() ELSE NULL END, $29, $30, $31,
+             $7, $8, $9,
+             $10, $11, $34::text[],
+             $12, $13, $14, $35, $36, $15,
+             $16, $17::text[], $18::text[], $37::jsonb,
+             $19, $20, $21, $22, $23,
+             $24, $38, $39, $40,
+             $41, $25, $26, CASE WHEN $26 THEN NOW() ELSE NULL END, NOW()
+           )
+           ON CONFLICT (sync_subject_id) DO UPDATE SET
+             user_id = COALESCE(student_profiles.user_id, $2),
+             full_name = COALESCE($3, student_profiles.full_name),
+             email = COALESCE($4, student_profiles.email),
+             contact_phone = COALESCE($32, student_profiles.contact_phone),
+             preferred_language = COALESCE($33, student_profiles.preferred_language),
+             date_of_birth = COALESCE($5::date, student_profiles.date_of_birth),
+             age = COALESCE($6, student_profiles.age),
+             is_minor = CASE WHEN $6 IS NOT NULL THEN ($6 < 18) ELSE student_profiles.is_minor END,
+             guardian_consent_granted = student_profiles.guardian_consent_granted OR $28,
+             guardian_consent_at = COALESCE(student_profiles.guardian_consent_at, CASE WHEN $28 THEN NOW() ELSE NULL END),
+             guardian_relation = COALESCE($29, student_profiles.guardian_relation),
+             guardian_occupation = CASE WHEN $42 AND (NOT $27 OR $28) THEN COALESCE($30, student_profiles.guardian_occupation) ELSE student_profiles.guardian_occupation END,
+             family_members_count = CASE WHEN $42 AND (NOT $27 OR $28) THEN COALESCE($31, student_profiles.family_members_count) ELSE student_profiles.family_members_count END,
+             state_code = COALESCE($7, student_profiles.state_code),
+             domicile_state = COALESCE($8, student_profiles.domicile_state),
+             district = COALESCE($9, student_profiles.district),
+             annual_household_income_inr = CASE WHEN $42 AND (NOT $27 OR $28) THEN COALESCE($10, student_profiles.annual_household_income_inr) ELSE student_profiles.annual_household_income_inr END,
+             family_income_range = CASE WHEN $42 AND (NOT $27 OR $28) THEN COALESCE($11, student_profiles.family_income_range) ELSE student_profiles.family_income_range END,
+             family_circumstances = CASE WHEN $42 AND (NOT $27 OR $28) AND $34::text[] IS NOT NULL AND cardinality($34::text[]) > 0 THEN $34::text[] ELSE student_profiles.family_circumstances END,
+             education_level = COALESCE($12, student_profiles.education_level),
+             course_type = COALESCE($13, student_profiles.course_type),
+             course_name = COALESCE($14, student_profiles.course_name),
+             academic_year = COALESCE($35, student_profiles.academic_year),
+             board_or_university = COALESCE($36, student_profiles.board_or_university),
+             institution_name = COALESCE($15, student_profiles.institution_name),
+             social_category = CASE WHEN $42 AND (NOT $27 OR $28) THEN COALESCE($16, student_profiles.social_category) ELSE student_profiles.social_category END,
+             eligibility_categories = CASE WHEN $42 AND (NOT $27 OR $28) AND $17::text[] IS NOT NULL AND cardinality($17::text[]) > 0 THEN $17::text[] ELSE student_profiles.eligibility_categories END,
+             scholarship_interests = CASE WHEN $18::text[] IS NOT NULL AND cardinality($18::text[]) > 0 THEN $18::text[] ELSE student_profiles.scholarship_interests END,
+             document_readiness = COALESCE(student_profiles.document_readiness, '{}'::jsonb) || $37::jsonb,
+             gender = COALESCE($19, student_profiles.gender),
+             academic_score_percent = COALESCE($20, student_profiles.academic_score_percent),
+             disability_status = CASE WHEN $42 AND (NOT $27 OR $28) THEN COALESCE($21, student_profiles.disability_status) ELSE student_profiles.disability_status END,
+             disability_percent = CASE WHEN $42 AND (NOT $27 OR $28) THEN COALESCE($22, student_profiles.disability_percent) ELSE student_profiles.disability_percent END,
+             disability_type = CASE WHEN $42 AND (NOT $27 OR $28) THEN COALESCE($23, student_profiles.disability_type) ELSE student_profiles.disability_type END,
+             consent_granted = student_profiles.consent_granted OR $24,
+             data_processing_consent = student_profiles.data_processing_consent OR $38,
+             ai_assistance_consent = student_profiles.ai_assistance_consent OR $39,
+             document_processing_consent = student_profiles.document_processing_consent OR $40,
+             profile_completion_percent = $41,
+             onboarding_step = GREATEST(student_profiles.onboarding_step, $25),
+             onboarding_completed = student_profiles.onboarding_completed OR $26,
+             onboarding_completed_at = COALESCE(student_profiles.onboarding_completed_at, CASE WHEN $26 THEN NOW() ELSE NULL END),
+             updated_at = NOW()`,
+          [
+            subjectId,
+            owner.userId,
+            effectiveFullName,
+            effectiveEmail,
+            d.dateOfBirth ?? null,
+            computedAge,
+            d.stateCode ?? null,
+            d.domicileState ?? null,
+            d.district ?? null,
+            d.annualHouseholdIncomeInr ?? null,
+            d.familyIncomeRange ?? null,
+            d.educationLevel ?? null,
+            d.courseType ?? null,
+            d.courseName ?? null,
+            d.institutionName ?? null,
+            d.socialCategory ?? null,
+            d.eligibilityCategories ?? [],
+            d.scholarshipInterests ?? [],
+            d.gender ?? null,
+            d.academicScorePercent ?? null,
+            d.disabilityStatus ?? null,
+            d.disabilityPercent ?? null,
+            d.disabilityType ?? null,
+            d.consentGranted,
+            d.step,
+            d.markComplete,
+            isMinor,
+            effectiveGuardianConsent,
+            d.guardianRelation ?? null,
+            d.guardianOccupation ?? null,
+            d.familyMembersCount ?? null,
+            d.contactPhone ?? null,
+            d.preferredLanguage ?? null,
+            d.familyCircumstances ?? [],
+            d.academicYear ?? null,
+            d.boardOrUniversity ?? null,
+            JSON.stringify(d.documentReadiness ?? {}),
+            effectiveDataConsent,
+            Boolean(d.aiAssistanceConsent),
+            Boolean(d.documentProcessingConsent),
+            completionPercent,
+            canMutateSensitive,
+          ],
+        );
+
+        return {
+          blocked: null,
+          completionPercent,
+          isMinor,
+          guardianConsentGranted: effectiveGuardianConsent,
+          effectiveStep: Math.max(prev?.onboarding_step ?? 1, d.step),
+          effectiveOnboardingCompleted: Boolean(prev?.onboarding_completed || d.markComplete),
+        };
+      },
+    );
+
+    if (upsertOutcome.blocked === 'CONSENT_REQUIRED') {
+      return reply.code(403).send({
+        error: 'CONSENT_REQUIRED',
+        message: 'Explicit data-processing consent is required before saving sensitive family, income, category, or disability details.',
+      });
+    }
+
+    if (upsertOutcome.blocked === 'GUARDIAN_CONSENT_REQUIRED') {
       return reply.code(403).send({
         error: 'GUARDIAN_CONSENT_REQUIRED',
         message:
@@ -1050,181 +1436,11 @@ export async function createServerApp(options: {
       });
     }
 
-    const effectiveFullName = d.fullName ?? optionalUser?.displayName ?? prev?.full_name ?? null;
-    const effectiveEmail = d.email ?? optionalUser?.email ?? prev?.email ?? null;
-    const mergedDocReadiness = {
-      ...(typeof prev?.document_readiness === 'string'
-        ? (JSON.parse(prev.document_readiness) as Record<string, string>)
-        : (prev?.document_readiness ?? {})),
-      ...(d.documentReadiness ?? {}),
-    };
-    const mergedDob =
-      d.dateOfBirth ??
-      (prev?.date_of_birth ? new Date(prev.date_of_birth).toISOString().slice(0, 10) : null);
-
-    const completionPercent = computeProfileCompletionPercent({
-      fullName: effectiveFullName,
-      dateOfBirth: mergedDob,
-      age: effectiveAge,
-      stateCode: d.stateCode ?? prev?.state_code,
-      domicileState: d.domicileState ?? prev?.domicile_state,
-      district: d.district ?? prev?.district,
-      preferredLanguage: d.preferredLanguage ?? prev?.preferred_language ?? 'en',
-      educationLevel: d.educationLevel ?? prev?.education_level,
-      institutionName: d.institutionName ?? prev?.institution_name,
-      courseType: d.courseType ?? prev?.course_type,
-      courseName: d.courseName ?? prev?.course_name,
-      academicYear: d.academicYear ?? prev?.academic_year,
-      boardOrUniversity: d.boardOrUniversity ?? prev?.board_or_university,
-      academicScorePercent:
-        d.academicScorePercent ??
-        (prev?.academic_score_percent !== null && prev?.academic_score_percent !== undefined
-          ? Number(prev.academic_score_percent)
-          : null),
-      familyIncomeRange: d.familyIncomeRange ?? prev?.family_income_range,
-      annualHouseholdIncomeInr:
-        d.annualHouseholdIncomeInr ??
-        (prev?.annual_household_income_inr !== null && prev?.annual_household_income_inr !== undefined
-          ? Number(prev.annual_household_income_inr)
-          : null),
-      familyCircumstances:
-        d.familyCircumstances && d.familyCircumstances.length > 0
-          ? d.familyCircumstances
-          : (prev?.family_circumstances ?? []),
-      socialCategory: d.socialCategory ?? prev?.social_category,
-      eligibilityCategories:
-        d.eligibilityCategories && d.eligibilityCategories.length > 0
-          ? d.eligibilityCategories
-          : (prev?.eligibility_categories ?? []),
-      scholarshipInterests:
-        d.scholarshipInterests && d.scholarshipInterests.length > 0
-          ? d.scholarshipInterests
-          : (prev?.scholarship_interests ?? []),
-      documentReadiness: mergedDocReadiness,
-      consentGranted: Boolean(prev?.consent_granted || d.consentGranted),
-      dataProcessingConsent: Boolean(prev?.data_processing_consent || effectiveDataConsent),
-      isMinor,
-      guardianConsentGranted: Boolean(prev?.guardian_consent_granted || d.guardianConsentGranted),
-    });
-
-    await db.query(
-      `INSERT INTO student_profiles (
-         sync_subject_id, user_id, full_name, email, contact_phone, preferred_language,
-         date_of_birth, age, is_minor,
-         guardian_consent_granted, guardian_consent_at, guardian_relation, guardian_occupation, family_members_count,
-         state_code, domicile_state, district,
-         annual_household_income_inr, family_income_range, family_circumstances,
-         education_level, course_type, course_name, academic_year, board_or_university, institution_name,
-         social_category, eligibility_categories, scholarship_interests, document_readiness,
-         gender, academic_score_percent, disability_status, disability_percent, disability_type,
-         consent_granted, data_processing_consent, ai_assistance_consent, document_processing_consent,
-         profile_completion_percent, onboarding_step, onboarding_completed, onboarding_completed_at, updated_at
-       ) VALUES (
-         $1, $2, $3, $4, $32, COALESCE($33, 'en'),
-         $5::date, $6, $27,
-         $28, CASE WHEN $28 THEN NOW() ELSE NULL END, $29, $30, $31,
-         $7, $8, $9,
-         $10, $11, $34::text[],
-         $12, $13, $14, $35, $36, $15,
-         $16, $17::text[], $18::text[], $37::jsonb,
-         $19, $20, $21, $22, $23,
-         $24, $38, $39, $40,
-         $41, $25, $26, CASE WHEN $26 THEN NOW() ELSE NULL END, NOW()
-       )
-       ON CONFLICT (sync_subject_id) DO UPDATE SET
-         user_id = COALESCE($2, student_profiles.user_id),
-         full_name = COALESCE($3, student_profiles.full_name),
-         email = COALESCE($4, student_profiles.email),
-         contact_phone = COALESCE($32, student_profiles.contact_phone),
-         preferred_language = COALESCE($33, student_profiles.preferred_language),
-         date_of_birth = COALESCE($5::date, student_profiles.date_of_birth),
-         age = COALESCE($6, student_profiles.age),
-         is_minor = CASE WHEN $6 IS NOT NULL THEN ($6 < 18) ELSE student_profiles.is_minor END,
-         guardian_consent_granted = student_profiles.guardian_consent_granted OR $28,
-         guardian_consent_at = COALESCE(student_profiles.guardian_consent_at, CASE WHEN $28 THEN NOW() ELSE NULL END),
-         guardian_relation = COALESCE($29, student_profiles.guardian_relation),
-         guardian_occupation = CASE WHEN $24 AND (NOT $27 OR $28) THEN COALESCE($30, student_profiles.guardian_occupation) ELSE student_profiles.guardian_occupation END,
-         family_members_count = CASE WHEN $24 AND (NOT $27 OR $28) THEN COALESCE($31, student_profiles.family_members_count) ELSE student_profiles.family_members_count END,
-         state_code = COALESCE($7, student_profiles.state_code),
-         domicile_state = COALESCE($8, student_profiles.domicile_state),
-         district = COALESCE($9, student_profiles.district),
-         annual_household_income_inr = CASE WHEN $24 AND (NOT $27 OR $28) THEN COALESCE($10, student_profiles.annual_household_income_inr) ELSE student_profiles.annual_household_income_inr END,
-         family_income_range = CASE WHEN $24 AND (NOT $27 OR $28) THEN COALESCE($11, student_profiles.family_income_range) ELSE student_profiles.family_income_range END,
-         family_circumstances = CASE WHEN $24 AND (NOT $27 OR $28) AND $34::text[] IS NOT NULL AND cardinality($34::text[]) > 0 THEN $34::text[] ELSE student_profiles.family_circumstances END,
-         education_level = COALESCE($12, student_profiles.education_level),
-         course_type = COALESCE($13, student_profiles.course_type),
-         course_name = COALESCE($14, student_profiles.course_name),
-         academic_year = COALESCE($35, student_profiles.academic_year),
-         board_or_university = COALESCE($36, student_profiles.board_or_university),
-         institution_name = COALESCE($15, student_profiles.institution_name),
-         social_category = CASE WHEN $24 AND (NOT $27 OR $28) THEN COALESCE($16, student_profiles.social_category) ELSE student_profiles.social_category END,
-         eligibility_categories = CASE WHEN $24 AND (NOT $27 OR $28) AND $17::text[] IS NOT NULL AND cardinality($17::text[]) > 0 THEN $17::text[] ELSE student_profiles.eligibility_categories END,
-         scholarship_interests = CASE WHEN $18::text[] IS NOT NULL AND cardinality($18::text[]) > 0 THEN $18::text[] ELSE student_profiles.scholarship_interests END,
-         document_readiness = student_profiles.document_readiness || $37::jsonb,
-         gender = COALESCE($19, student_profiles.gender),
-         academic_score_percent = COALESCE($20, student_profiles.academic_score_percent),
-         disability_status = CASE WHEN $24 AND (NOT $27 OR $28) THEN COALESCE($21, student_profiles.disability_status) ELSE student_profiles.disability_status END,
-         disability_percent = CASE WHEN $24 AND (NOT $27 OR $28) THEN COALESCE($22, student_profiles.disability_percent) ELSE student_profiles.disability_percent END,
-         disability_type = CASE WHEN $24 AND (NOT $27 OR $28) THEN COALESCE($23, student_profiles.disability_type) ELSE student_profiles.disability_type END,
-         consent_granted = student_profiles.consent_granted OR $24,
-         data_processing_consent = student_profiles.data_processing_consent OR $38,
-         ai_assistance_consent = student_profiles.ai_assistance_consent OR $39,
-         document_processing_consent = student_profiles.document_processing_consent OR $40,
-         profile_completion_percent = $41,
-         onboarding_step = GREATEST(student_profiles.onboarding_step, $25),
-         onboarding_completed = student_profiles.onboarding_completed OR $26,
-         onboarding_completed_at = COALESCE(student_profiles.onboarding_completed_at, CASE WHEN $26 THEN NOW() ELSE NULL END),
-         updated_at = NOW()`,
-      [
-        subjectId,
-        optionalUser?.userId ?? null,
-        effectiveFullName,
-        effectiveEmail,
-        d.dateOfBirth ?? null,
-        computedAge,
-        d.stateCode ?? null,
-        d.domicileState ?? null,
-        d.district ?? null,
-        d.annualHouseholdIncomeInr ?? null,
-        d.familyIncomeRange ?? null,
-        d.educationLevel ?? null,
-        d.courseType ?? null,
-        d.courseName ?? null,
-        d.institutionName ?? null,
-        d.socialCategory ?? null,
-        d.eligibilityCategories ?? [],
-        d.scholarshipInterests ?? [],
-        d.gender ?? null,
-        d.academicScorePercent ?? null,
-        d.disabilityStatus ?? null,
-        d.disabilityPercent ?? null,
-        d.disabilityType ?? null,
-        d.consentGranted,
-        d.step,
-        d.markComplete,
-        isMinor,
-        d.guardianConsentGranted,
-        d.guardianRelation ?? null,
-        d.guardianOccupation ?? null,
-        d.familyMembersCount ?? null,
-        d.contactPhone ?? null,
-        d.preferredLanguage ?? null,
-        d.familyCircumstances ?? [],
-        d.academicYear ?? null,
-        d.boardOrUniversity ?? null,
-        JSON.stringify(d.documentReadiness ?? {}),
-        effectiveDataConsent,
-        Boolean(d.aiAssistanceConsent),
-        Boolean(d.documentProcessingConsent),
-        completionPercent,
-      ],
-    );
-
     let reassessmentSummary: { assessedCount: number; historyRecordedCount: number } | null = null;
-    if (completionPercent >= 35 || d.markComplete) {
+    if (upsertOutcome.completionPercent >= 35 || upsertOutcome.effectiveOnboardingCompleted) {
       const reEval = await eligibilityRepo.evaluateAndPersistForStudent({
         syncSubjectId: subjectId,
-        userId: optionalUser?.userId ?? null,
+        userId: owner.userId,
         triggerEvent: 'profile_updated',
       });
       reassessmentSummary = {
@@ -1236,14 +1452,18 @@ export async function createServerApp(options: {
     return {
       saved: true,
       syncSubjectId: subjectId,
-      step: d.step,
-      onboardingCompleted: d.markComplete,
-      profileCompletionPercent: completionPercent,
-      isMinor,
-      guardianConsentGranted: Boolean(prev?.guardian_consent_granted || d.guardianConsentGranted),
+      step: upsertOutcome.effectiveStep,
+      onboardingCompleted: upsertOutcome.effectiveOnboardingCompleted,
+      profileCompletionPercent: upsertOutcome.completionPercent,
+      isMinor: upsertOutcome.isMinor,
+      guardianConsentGranted: upsertOutcome.guardianConsentGranted,
       reassessment: reassessmentSummary,
     };
-  });
+  };
+
+  app.post('/api/v1/student/onboarding', handleUpsertStudentProfile);
+  app.patch('/api/v1/student/profile', handleUpsertStudentProfile);
+  app.put('/api/v1/student/profile', handleUpsertStudentProfile);
 
   app.get('/api/v1/student/recommendations', async (req, reply) => {
     const owner = await resolveOwnedSubject(req, reply);
