@@ -568,4 +568,66 @@ describe('Supabase OAuth PKCE Singleton & Strict-Mode Callback Flow', () => {
     });
     expect(clientFirst).toBe(clientSecond);
   });
+
+  it('loads Verification Queue and Data Intelligence cleanly when a data_manager receives 403 on admin-only /admin/dashboard', async () => {
+    let dashboardCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/admin/dashboard')) {
+        dashboardCalls += 1;
+        return new Response(
+          JSON.stringify({ code: 'FORBIDDEN_ROLE', message: 'Administrator role required.' }),
+          { status: 403, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/admin/verification-queue')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'opp-q-1',
+                title: 'AICTE Pragati Sample Queue Entry',
+                provider: 'AICTE',
+                sourceId: 'aicte_india',
+                canonicalSourceUrl: 'https://www.aicte-india.org',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/admin/data-intelligence')) {
+        return new Response(
+          JSON.stringify({
+            apiKeyConfigured: false,
+            datasets: [],
+            historicalRecords: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(
+      <AdminDashboardPanel
+        authToken="data-manager-jwt-token"
+        currentUser={{
+          userId: 'dm-1',
+          email: 'curator@institution.edu',
+          displayName: 'Data Curator',
+          role: 'data_manager',
+          syncSubjectId: '33333333-3333-4333-8333-333333333333',
+        }}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText(/AICTE Pragati Sample Queue Entry/i)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/Data Intelligence Centre/i)).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/Authorized Data Manager/i);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(dashboardCalls).toBe(1);
+  });
 });

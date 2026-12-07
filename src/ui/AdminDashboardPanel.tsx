@@ -151,59 +151,104 @@ export function AdminDashboardPanel({
   const [busyResourceId, setBusyResourceId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [queueLoaded, setQueueLoaded] = useState(false);
+  const [autoLoadedToken, setAutoLoadedToken] = useState<string | null>(null);
 
   const hasInstitutionalRole =
     currentUser?.role === 'admin' || currentUser?.role === 'data_manager';
   const effectiveBearerToken =
     adminToken.trim() || (hasInstitutionalRole && authToken ? authToken.trim() : '');
 
-  const loadDashboard = useCallback(async (overrideToken?: string) => {
-    const bearer = (overrideToken ?? effectiveBearerToken).trim();
-    if (!bearer) {
-      setError('Sign in with an Administrator / Authorized Data Manager account or enter an Admin Bearer Token.');
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    setActionBanner(null);
-    try {
-      const headers = {
-        accept: 'application/json',
-        authorization: `Bearer ${bearer}`,
-      };
-      const [res, intelRes, queueRes] = await Promise.all([
-        fetch(apiUrl('/api/v1/admin/dashboard'), { method: 'GET', headers }),
-        fetch(apiUrl('/api/v1/admin/data-intelligence'), { method: 'GET', headers }),
-        fetch(apiUrl('/api/v1/admin/verification-queue'), { method: 'GET', headers }),
-      ]);
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { message?: string };
-        throw new Error(
-          res.status === 403
-            ? (err.message ?? 'Institutional administrator or authorized data-manager privileges required (HTTP 403).')
-            : (err.message ?? `Admin API rejected request (HTTP ${res.status}).`),
+  const loadDashboard = useCallback(
+    async (overrideToken?: string, options?: { preserveBanner?: boolean }) => {
+      const bearer = (overrideToken ?? effectiveBearerToken).trim();
+      if (!bearer) {
+        setError(
+          'Sign in with an Administrator / Authorized Data Manager account or enter an Admin Bearer Token.',
         );
+        return;
       }
-      setData((await res.json()) as AdminDashboardData);
-      if (queueRes.ok) {
-        const qJson = (await queueRes.json()) as { items?: QueueItem[] };
-        setQueueItems(qJson.items ?? []);
+      setLoading(true);
+      setError(null);
+      if (!options?.preserveBanner) {
+        setActionBanner(null);
       }
-      if (intelRes.ok) {
-        setDataIntel((await intelRes.json()) as DataIntelligenceSummary);
+      try {
+        const headers = {
+          accept: 'application/json',
+          authorization: `Bearer ${bearer}`,
+        };
+        const [res, intelRes, queueRes] = await Promise.all([
+          fetch(apiUrl('/api/v1/admin/dashboard'), { method: 'GET', headers }),
+          fetch(apiUrl('/api/v1/admin/data-intelligence'), { method: 'GET', headers }),
+          fetch(apiUrl('/api/v1/admin/verification-queue'), { method: 'GET', headers }),
+        ]);
+
+        let loadedAdminSummary = false;
+        if (res.ok) {
+          setData((await res.json()) as AdminDashboardData);
+          loadedAdminSummary = true;
+        } else {
+          setData(null);
+        }
+
+        let loadedQueue = false;
+        if (queueRes.ok) {
+          const qJson = (await queueRes.json()) as { items?: QueueItem[] };
+          setQueueItems(qJson.items ?? []);
+          setQueueLoaded(true);
+          loadedQueue = true;
+        } else {
+          setQueueItems([]);
+          setQueueLoaded(false);
+        }
+
+        let loadedIntel = false;
+        if (intelRes.ok) {
+          setDataIntel((await intelRes.json()) as DataIntelligenceSummary);
+          loadedIntel = true;
+        } else {
+          setDataIntel(null);
+        }
+
+        if (!loadedAdminSummary) {
+          if (res.status === 403 && (loadedQueue || loadedIntel)) {
+            if (!options?.preserveBanner) {
+              setActionBanner(
+                'Signed in as Authorized Data Manager: verification queue and Data Intelligence datasets loaded (admin-only dashboard telemetry restricted).',
+              );
+            }
+          } else {
+            const err = (await res.json().catch(() => ({}))) as { message?: string };
+            throw new Error(
+              res.status === 403
+                ? (err.message ??
+                  'Institutional administrator or authorized data-manager privileges required (HTTP 403).')
+                : (err.message ?? `Admin API rejected request (HTTP ${res.status}).`),
+            );
+          }
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to reach Admin Dashboard API.');
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reach Admin Dashboard API.');
-    } finally {
-      setLoading(false);
-    }
-  }, [effectiveBearerToken]);
+    },
+    [effectiveBearerToken],
+  );
 
   useEffect(() => {
-    if (hasInstitutionalRole && authToken && !data && !loading) {
+    if (!hasInstitutionalRole || !authToken) {
+      if (autoLoadedToken !== null) {
+        setAutoLoadedToken(null);
+      }
+      return;
+    }
+    if (autoLoadedToken !== authToken && !loading) {
+      setAutoLoadedToken(authToken);
       void loadDashboard(authToken);
     }
-  }, [hasInstitutionalRole, authToken, data, loading, loadDashboard]);
+  }, [hasInstitutionalRole, authToken, autoLoadedToken, loading, loadDashboard]);
 
   const handleInstitutionalSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -260,7 +305,7 @@ export function AdminDashboardPanel({
       });
       if (!res.ok) throw new Error(`Verification update failed (HTTP ${res.status}).`);
       setActionBanner(`Updated "${item.title}" to ${decision.replace(/_/g, ' ')}.`);
-      await loadDashboard();
+      await loadDashboard(undefined, { preserveBanner: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update verification status.');
     }
@@ -317,7 +362,7 @@ export function AdminDashboardPanel({
           ? `Connection test succeeded (HTTP ${json.httpStatus ?? 200}, sampled ${json.recordCountSampled ?? 0} row(s)).`
           : `Connection check (${json.connectionStatus ?? 'error'}): ${json.errorDetails ?? 'Failed'}`,
       );
-      await loadDashboard();
+      await loadDashboard(undefined, { preserveBanner: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Connection test request failed.');
     } finally {
@@ -349,7 +394,7 @@ export function AdminDashboardPanel({
       setActionBanner(
         `Sync (${json.connectionStatus ?? 'done'}): retrieved=${json.totalRecordsRetrieved ?? 0}, inserted=${json.recordsInserted ?? 0}, updated=${json.recordsUpdated ?? 0}, duplicates=${json.duplicateRecords ?? 0}, rejected=${json.rejectedRecords ?? 0}${json.errorDetails ? ` — ${json.errorDetails}` : ''}`,
       );
-      await loadDashboard();
+      await loadDashboard(undefined, { preserveBanner: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sync request failed.');
     } finally {
@@ -494,6 +539,15 @@ export function AdminDashboardPanel({
             <span>{error}</span>
           </div>
         )}
+
+        {actionBanner && (
+          <div
+            role="status"
+            className="mt-3 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3 text-xs text-[var(--color-fg)]"
+          >
+            {actionBanner}
+          </div>
+        )}
       </section>
 
       {data && (
@@ -539,54 +593,6 @@ export function AdminDashboardPanel({
           </div>
 
           <section className="glass-panel rounded-2xl p-5 sm:p-6">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-[var(--color-fg)]">
-                Verification Queue Review ({queueItems.length} Awaiting Review)
-              </h3>
-              <Button variant="secondary" size="sm" onClick={() => void handleSyncAllConnectors()}>
-                Sync Official Sources
-              </Button>
-            </div>
-            {queueItems.length === 0 ? (
-              <p className="mt-2 text-xs text-[var(--color-fg-muted)]">
-                Verification queue is clear — no pending opportunities require manual review.
-              </p>
-            ) : (
-              <div className="mt-3 space-y-2.5">
-                {queueItems.slice(0, 12).map((q) => (
-                  <div
-                    key={q.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3 text-xs"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="font-semibold text-[var(--color-fg)]">{q.title}</p>
-                      <p className="text-[var(--color-fg-muted)]">
-                        {q.provider} • Source: {q.sourceId}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => void handleQueueDecision(q, 'officially_verified')}
-                      >
-                        Approve
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={() => void handleQueueDecision(q, 'rejected')}
-                      >
-                        Reject
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="glass-panel rounded-2xl p-5 sm:p-6">
             <h3 className="text-sm font-semibold text-[var(--color-fg)]">
               Application Tracking Log (Zero-PII References)
             </h3>
@@ -623,33 +629,78 @@ export function AdminDashboardPanel({
               </div>
             )}
           </section>
+        </>
+      )}
 
-          {/* Phase 7: Data Intelligence Centre — Historical Education Statistics */}
-          {dataIntel && (
-            <section className="glass-panel space-y-4 rounded-2xl p-5 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-[var(--color-fg)]">
-                    Data Intelligence Centre (Historical Education Statistics)
-                  </h3>
-                  <p className="text-xs text-[var(--color-fg-muted)]">
-                    Isolated from active opportunities. API key status:{' '}
-                    <strong>{dataIntel.apiKeyConfigured ? 'Configured in server/.env' : 'Not configured in server/.env'}</strong>
-                  </p>
-                </div>
-                <StatusBadge tone={dataIntel.apiKeyConfigured ? 'success' : 'warning'}>
-                  {dataIntel.apiKeyConfigured ? 'Key Ready' : 'Key Missing'}
-                </StatusBadge>
-              </div>
-
-              {actionBanner && (
+      {(data !== null || queueLoaded) && (
+        <section className="glass-panel rounded-2xl p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-[var(--color-fg)]">
+              Verification Queue Review ({queueItems.length} Awaiting Review)
+            </h3>
+            {data && (
+              <Button variant="secondary" size="sm" onClick={() => void handleSyncAllConnectors()}>
+                Sync Official Sources
+              </Button>
+            )}
+          </div>
+          {queueItems.length === 0 ? (
+            <p className="mt-2 text-xs text-[var(--color-fg-muted)]">
+              Verification queue is clear — no pending opportunities require manual review.
+            </p>
+          ) : (
+            <div className="mt-3 space-y-2.5">
+              {queueItems.slice(0, 12).map((q) => (
                 <div
-                  role="status"
-                  className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3 text-xs text-[var(--color-fg)]"
+                  key={q.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3 text-xs"
                 >
-                  {actionBanner}
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-[var(--color-fg)]">{q.title}</p>
+                    <p className="text-[var(--color-fg-muted)]">
+                      {q.provider} • Source: {q.sourceId}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => void handleQueueDecision(q, 'officially_verified')}
+                    >
+                      Approve
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => void handleQueueDecision(q, 'rejected')}
+                    >
+                      Reject
+                    </Button>
+                  </div>
                 </div>
-              )}
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Phase 7: Data Intelligence Centre — Historical Education Statistics */}
+      {dataIntel && (
+        <section className="glass-panel space-y-4 rounded-2xl p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--color-fg)]">
+                Data Intelligence Centre (Historical Education Statistics)
+              </h3>
+              <p className="text-xs text-[var(--color-fg-muted)]">
+                Isolated from active opportunities. API key status:{' '}
+                <strong>{dataIntel.apiKeyConfigured ? 'Configured in server/.env' : 'Not configured in server/.env'}</strong>
+              </p>
+            </div>
+            <StatusBadge tone={dataIntel.apiKeyConfigured ? 'success' : 'warning'}>
+              {dataIntel.apiKeyConfigured ? 'Key Ready' : 'Key Missing'}
+            </StatusBadge>
+          </div>
 
               <div className="space-y-3">
                 {(dataIntel.datasets ?? []).map((ds) => (
@@ -838,8 +889,6 @@ export function AdminDashboardPanel({
               </div>
             </section>
           )}
-        </>
-      )}
     </div>
   );
 }
