@@ -50,6 +50,17 @@ Do **not** commit live keys into Git. Configure the following inside your Render
 
 ---
 
-## 3. Live Deployment Verification
+## 3. Live Deployment Verification (`commit 982998c`)
 
-*Pending post-push deployment verification for this commit — updated immediately after `git push origin main` and Vercel/Render build completion.*
+Verified live at `2026-12-07T09:27Z` (`14:57 IST`) against Vercel & Render:
+
+- **Vercel (`https://ananta-ai-xi.vercel.app/`):**
+  - `GET /` -> `HTTP 200`, CSP includes `https://*.supabase.co wss://*.supabase.co`, serving chunked bundles `assets/index-CwD8sf19.js`, `assets/vendor-react-Cfgd4N0N.js`, `assets/vendor-dexie-D3pK1Ihe.js`, `assets/vendor-validation-CnaPC1XE.js`, `assets/vendor-supabase-ptLrTJHV.js`, and `assets/vendor-icons-tRnVOPCg.js`.
+  - Headless Microsoft Edge real-browser hydration (`--headless=new --dump-dom`) -> `EXIT=0`, `50,891` chars rendered DOM, `HAS_TITLE=True`, `HAS_UI=True`, `HAS_ERR=False`.
+- **Render (`https://ananta-ai-backend-vujq.onrender.com`):**
+  - `GET /api/v1/health` -> `HTTP 200` (`status: "ok"`, `dbDriver: "pg"`, `remotePostgresConnected: true`, `migrationsApplied: 29`, `rlsEnabledTablesCount: 47`, `rlsPoliciesCount: 58`, `aiProvider: "google_genai:gemini-3.5-flash-lite"`, `catalogVerifiedCount: 529`).
+  - `GET /api/v1/gemini/status?probe=true` -> `CONNECTED` (`gemini-3.5-flash-lite`, live `gemini-3.8-live`).
+  - `POST /api/v1/assistant/chat` (`aiConsentGranted: true`) -> `geminiUsed: true`, `executionMode: "ai_model"`, `matchedCount: 6`.
+  - `POST /api/v1/auth/login` (invalid credentials) -> `HTTP 401`.
+  - Unauthenticated `GET /api/v1/auth/me`, `GET /api/v1/admin/dashboard`, `GET /api/v1/student/applications` -> `HTTP 401`.
+  - `GET /api/v1/auth/google/status` -> `HTTP 200`, `productionStrictMode: true`, `redirectValid: true`, `publicClientConfig: null`, **`publicClientStatusReason: "SERVICE_ROLE_KEY_IN_ANON_ENV"`** (confirming `982998c` is live on Render AND confirming Render's `SUPABASE_ANON_KEY` currently holds a secret/`service_role` value that our security guard safely blocked from reaching browser clients until updated per Section 2 above).
