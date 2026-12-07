@@ -17,13 +17,13 @@ import {
 import {
   deleteAccountSession,
   fetchGoogleAuthStatus,
-  fetchGoogleOAuthUrl,
   loginAccount,
   logoutAccount,
   logoutAllSessions,
   registerAccount,
   requestPasswordResetAccount,
   resetPasswordWithTokenAccount,
+  startGoogleOAuthFlow,
 } from '../agents/remoteCatalogClient';
 import type { AuthUser } from '../domain/schemas';
 import { useAccessibleModal } from './hooks/useAccessibleModal';
@@ -224,7 +224,7 @@ export function AuthModal({
     setGoogleRedirecting(true);
     try {
       const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
-      const res = await fetchGoogleOAuthUrl(origin);
+      const res = await startGoogleOAuthFlow(origin);
       if (!res.available || !res.url) {
         setError(res.reason ?? 'Google OAuth is not configured on this backend yet.');
         return;
@@ -232,6 +232,10 @@ export function AuthModal({
       if (typeof window !== 'undefined') {
         window.location.assign(res.url);
       }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to launch Google OAuth sign-in.',
+      );
     } finally {
       setGoogleRedirecting(false);
     }

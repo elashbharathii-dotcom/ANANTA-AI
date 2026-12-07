@@ -29,6 +29,9 @@ export default defineConfig({
           ) {
             return 'vendor-react';
           }
+          if (id.includes('node_modules/@supabase/')) {
+            return 'vendor-supabase';
+          }
           if (
             id.includes('node_modules/dexie/') ||
             id.includes('node_modules/dexie-react-hooks/')

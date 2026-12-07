@@ -2904,7 +2904,10 @@ export async function createServerApp(options: {
     docTypeHint: z.string().max(48).optional(),
   });
 
-  app.post('/api/v1/documents/extract-metadata', async (req, reply) => {
+  app.post(
+    '/api/v1/documents/extract-metadata',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (req, reply) => {
     const parsed = ExtractDocMetaSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({ error: 'INVALID_DOCUMENT_PAYLOAD', issues: parsed.error.issues });
@@ -2984,6 +2987,32 @@ export async function createServerApp(options: {
   app.get('/api/v1/auth/google/status', async () => {
     const status = validateGoogleOAuthEnv(env);
     const caps = authService.getAuthCapabilities();
+    const rawSupaUrl = (env.SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
+    const rawAnonKey = (env.SUPABASE_ANON_KEY ?? '').trim();
+    const rawServiceKey = (env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
+    let anonIsServiceRole = false;
+    const anonParts = rawAnonKey.split('.');
+    if (anonParts.length === 3 && anonParts[1]) {
+      try {
+        const claims = JSON.parse(Buffer.from(anonParts[1], 'base64url').toString('utf8')) as {
+          role?: unknown;
+        };
+        anonIsServiceRole = claims.role === 'service_role';
+      } catch {
+        // Non-JWT anon token format
+      }
+    }
+    const publicClientConfig =
+      rawSupaUrl.startsWith('https://') &&
+      !rawSupaUrl.includes('your-project-ref') &&
+      Boolean(rawAnonKey) &&
+      !rawAnonKey.includes('your-supabase-') &&
+      !rawAnonKey.startsWith('sb_secret_') &&
+      rawAnonKey !== rawServiceKey &&
+      !anonIsServiceRole
+        ? { supabaseUrl: rawSupaUrl, supabaseAnonKey: rawAnonKey }
+        : null;
+
     return {
       configured: status.configured,
       supabaseOAuthReady: status.supabaseOAuthReady,
@@ -2995,66 +3024,79 @@ export async function createServerApp(options: {
       allowedRedirectOrigins: caps.allowedRedirectOrigins,
       supportedAccountTypes: caps.supportedAccountTypes,
       productionStrictMode: caps.productionStrictMode,
+      publicClientConfig,
     };
   });
 
-  app.get('/api/v1/auth/google/url', async (req, reply) => {
-    const redirectTo = (req.query as { redirectTo?: string })?.redirectTo;
-    const out = await authService.getGoogleOAuthUrl(redirectTo);
-    if (!out.available && redirectTo && out.reason?.toLowerCase().includes('redirect')) {
-      return reply.code(400).send({
-        error: 'INVALID_REDIRECT_URI',
-        message: out.reason,
-        ...out,
-      });
-    }
-    return out;
-  });
+  app.get(
+    '/api/v1/auth/google/url',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const redirectTo = (req.query as { redirectTo?: string })?.redirectTo;
+      const out = await authService.getGoogleOAuthUrl(redirectTo);
+      if (!out.available && redirectTo && out.reason?.toLowerCase().includes('redirect')) {
+        return reply.code(400).send({
+          error: 'INVALID_REDIRECT_URI',
+          message: out.reason,
+          ...out,
+        });
+      }
+      return out;
+    },
+  );
 
-  app.get('/api/v1/auth/google/callback', async (req, reply) => {
-    const query = req.query as { code?: string; error?: string; error_description?: string } | undefined;
-    if (query?.error) {
-      return reply.code(400).send({
-        error: query.error,
-        message: query.error_description ?? 'Google OAuth authorization declined or failed.',
-      });
-    }
-    if (!query?.code) {
-      return reply.code(400).send({ error: 'MISSING_OAUTH_CODE', message: 'Missing OAuth authorization code.' });
-    }
-    try {
-      return await authService.completeGoogleOAuthCallback({ code: query.code });
-    } catch (err) {
-      return reply.code(401).send({
-        error: 'OAUTH_CALLBACK_FAILED',
-        message: err instanceof Error ? err.message : 'Unable to exchange Google OAuth code.',
-      });
-    }
-  });
+  app.get(
+    '/api/v1/auth/google/callback',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const query = req.query as { code?: string; error?: string; error_description?: string } | undefined;
+      if (query?.error) {
+        return reply.code(400).send({
+          error: query.error,
+          message: query.error_description ?? 'Google OAuth authorization declined or failed.',
+        });
+      }
+      if (!query?.code) {
+        return reply.code(400).send({ error: 'MISSING_OAUTH_CODE', message: 'Missing OAuth authorization code.' });
+      }
+      try {
+        return await authService.completeGoogleOAuthCallback({ code: query.code });
+      } catch (err) {
+        return reply.code(401).send({
+          error: 'OAUTH_CALLBACK_FAILED',
+          message: err instanceof Error ? err.message : 'Unable to exchange Google OAuth code.',
+        });
+      }
+    },
+  );
 
-  app.post('/api/v1/auth/google/exchange', async (req, reply) => {
-    const parsed = z
-      .object({
-        code: z.string().min(4).max(1024).optional(),
-        accessToken: z.string().min(10).max(4096).optional(),
-        refreshToken: z.string().min(10).max(2048).optional(),
-      })
-      .safeParse(req.body ?? {});
-    if (!parsed.success || (!parsed.data.code && !parsed.data.accessToken)) {
-      return reply.code(400).send({
-        error: 'INVALID_OAUTH_EXCHANGE',
-        message: 'Provide an authorization code or verified Supabase accessToken.',
-      });
-    }
-    try {
-      return await authService.completeGoogleOAuthCallback(parsed.data);
-    } catch (err) {
-      return reply.code(401).send({
-        error: 'OAUTH_EXCHANGE_FAILED',
-        message: err instanceof Error ? err.message : 'OAuth session verification failed.',
-      });
-    }
-  });
+  app.post(
+    '/api/v1/auth/google/exchange',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const parsed = z
+        .object({
+          code: z.string().min(4).max(1024).optional(),
+          accessToken: z.string().min(10).max(4096).optional(),
+          refreshToken: z.string().min(10).max(2048).optional(),
+        })
+        .safeParse(req.body ?? {});
+      if (!parsed.success || (!parsed.data.code && !parsed.data.accessToken)) {
+        return reply.code(400).send({
+          error: 'INVALID_OAUTH_EXCHANGE',
+          message: 'Provide an authorization code or verified Supabase accessToken.',
+        });
+      }
+      try {
+        return await authService.completeGoogleOAuthCallback(parsed.data);
+      } catch (err) {
+        return reply.code(401).send({
+          error: 'OAUTH_EXCHANGE_FAILED',
+          message: err instanceof Error ? err.message : 'OAuth session verification failed.',
+        });
+      }
+    },
+  );
 
   app.post(
     '/api/v1/gemini/research',

@@ -8,6 +8,11 @@ import {
 } from '../domain/schemas';
 import { apiUrl, isHtmlContentType, safeParseJsonResponse } from '../config/api';
 import { scrubFreeTextPii } from '../engine/privacyGate';
+import {
+  getBrowserSupabaseClient,
+  setRuntimePublicSupabaseConfig,
+  type PublicSupabaseConfig,
+} from '../lib/supabaseBrowser';
 import type { DeadlineFilter } from './discoveryAgent';
 
 export interface RemoteDiscoveryMatch {
@@ -413,22 +418,40 @@ export async function exchangeGoogleOAuthSession(input: {
 }
 
 export async function refreshAuthSession(refreshToken: string): Promise<AuthSessionResponse | null> {
+  const trimmed = refreshToken.trim();
+  if (!trimmed) return null;
   try {
     const res = await fetch(apiUrl('/api/v1/auth/refresh'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ refreshToken }),
+      body: JSON.stringify({ refreshToken: trimmed }),
     });
-    if (!res.ok) return null;
-    const body = (await res.json()) as Partial<AuthSessionResponse>;
-    if (!body.user || !body.token || !body.expiresAt) return null;
-    return body as AuthSessionResponse;
+    if (res.ok) {
+      const body = (await res.json()) as Partial<AuthSessionResponse>;
+      if (body.user && body.token && body.expiresAt) {
+        return body as AuthSessionResponse;
+      }
+    }
+  } catch {
+    // Fall back to shared browser Supabase client refresh below
+  }
+
+  const browserClient = getBrowserSupabaseClient();
+  if (!browserClient) return null;
+  try {
+    const { data, error } = await browserClient.auth.refreshSession({ refresh_token: trimmed });
+    if (error || !data.session?.access_token) return null;
+    const bridged = await exchangeGoogleOAuthSession({
+      accessToken: data.session.access_token,
+      refreshToken: data.session.refresh_token ?? trimmed,
+    });
+    return bridged.ok ? bridged.data : null;
   } catch {
     return null;
   }
 }
 
-export async function fetchGoogleAuthStatus(): Promise<{
+export interface GoogleAuthStatusResponse {
   configured: boolean;
   supabaseOAuthReady: boolean;
   primaryProvider: string;
@@ -436,35 +459,261 @@ export async function fetchGoogleAuthStatus(): Promise<{
   redirectValid: boolean;
   defaultRedirectUri?: string;
   allowedRedirectOrigins?: string[];
-} | null> {
+  publicClientConfig?: PublicSupabaseConfig | null;
+}
+
+export async function fetchGoogleAuthStatus(): Promise<GoogleAuthStatusResponse | null> {
   try {
     const res = await fetch(apiUrl('/api/v1/auth/google/status'), {
       headers: { accept: 'application/json' },
     });
     if (!res.ok) return null;
-    return (await res.json()) as {
-      configured: boolean;
-      supabaseOAuthReady: boolean;
-      primaryProvider: string;
-      missing: string[];
-      redirectValid: boolean;
-      defaultRedirectUri?: string;
-      allowedRedirectOrigins?: string[];
-    };
+    const body = (await res.json()) as GoogleAuthStatusResponse;
+    if (body.publicClientConfig) {
+      setRuntimePublicSupabaseConfig(body.publicClientConfig);
+    }
+    return body;
   } catch {
     return null;
   }
 }
 
-export async function logoutAccount(token: string | null): Promise<void> {
-  if (!token) return;
-  try {
-    await fetch(apiUrl('/api/v1/auth/logout'), {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}` },
+function resolveAuthorizedBrowserRedirect(
+  requestedOrigin: string | undefined,
+  status: GoogleAuthStatusResponse | null,
+): string {
+  const origin = requestedOrigin?.trim();
+  if (origin) {
+    try {
+      const parsed = new URL(origin);
+      const allowed = status?.allowedRedirectOrigins;
+      if (!allowed || allowed.length === 0 || allowed.includes(parsed.origin)) {
+        return parsed.origin;
+      }
+    } catch {
+      // Fall back to configured default redirect
+    }
+  }
+  if (status?.defaultRedirectUri) {
+    try {
+      const def = new URL(status.defaultRedirectUri);
+      if (!def.pathname.includes('/api/v1/auth/google/callback')) {
+        return status.defaultRedirectUri;
+      }
+    } catch {
+      // Ignore malformed default URI
+    }
+  }
+  return origin || 'http://localhost:5173';
+}
+
+/**
+ * Initiates Google OAuth PKCE sign-in using the single shared browser Supabase
+ * client so the PKCE `code_verifier` persists in `localStorage` across redirects.
+ * Falls back cleanly to `/api/v1/auth/google/url` if browser Supabase config is absent.
+ */
+export async function startGoogleOAuthFlow(redirectTo?: string): Promise<{
+  available: boolean;
+  url: string | null;
+  reason?: string;
+}> {
+  const status = await fetchGoogleAuthStatus();
+  const targetRedirect = resolveAuthorizedBrowserRedirect(redirectTo, status);
+  const browserClient = getBrowserSupabaseClient(status?.publicClientConfig ?? null);
+
+  if (browserClient) {
+    const { data, error } = await browserClient.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: targetRedirect,
+        skipBrowserRedirect: true,
+        queryParams: { access_type: 'offline', prompt: 'consent' },
+      },
     });
+    if (error || !data?.url) {
+      return {
+        available: false,
+        url: null,
+        reason: error?.message ?? 'Supabase Google OAuth initiation failed.',
+      };
+    }
+    return { available: true, url: data.url };
+  }
+
+  return fetchGoogleOAuthUrl(targetRedirect);
+}
+
+export type BrowserOAuthCallbackOutcome =
+  | { status: 'none' }
+  | { status: 'error'; error: string }
+  | { status: 'success'; data: AuthSessionResponse };
+
+const completedOAuthCallbackKeys = new Set<string>();
+const inFlightOAuthCallbackMap = new Map<string, Promise<BrowserOAuthCallbackOutcome>>();
+
+export function resetOAuthCallbackTrackingForTest(): void {
+  completedOAuthCallbackKeys.clear();
+  inFlightOAuthCallbackMap.clear();
+}
+
+function cleanOAuthCallbackUrl(targetHash: '#/dashboard' | '#/discover'): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cleanPath =
+      window.location.pathname === '/auth/callback' ? '/' : window.location.pathname || '/';
+    window.history.replaceState({}, document.title, `${cleanPath}${targetHash}`);
   } catch {
-    // Ignore offline logout failure; local session still cleared
+    // Ignore history cleanup errors in non-browser harnesses
+  }
+}
+
+/**
+ * Processes an incoming Google OAuth PKCE (`?code=`) or implicit (`#access_token=`)
+ * redirect callback once per callback payload, safely deduplicating React 19 Strict Mode
+ * double mounts and reusing the singleton browser Supabase client.
+ */
+export async function completeGoogleOAuthRedirectCallback(): Promise<BrowserOAuthCallbackOutcome> {
+  if (typeof window === 'undefined') return { status: 'none' };
+
+  const searchParams = new URLSearchParams(window.location.search);
+  const hashRaw = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+  const hashLooksLikeOAuth = hashRaw.includes('access_token=') || hashRaw.includes('error=');
+  const hashParams = hashLooksLikeOAuth ? new URLSearchParams(hashRaw) : null;
+
+  const oauthError = searchParams.get('error') ?? hashParams?.get('error');
+  const oauthErrorDescription =
+    searchParams.get('error_description') ?? hashParams?.get('error_description');
+
+  if (oauthError) {
+    const readableError = oauthErrorDescription
+      ? decodeURIComponent(oauthErrorDescription.replace(/\+/g, ' '))
+      : oauthError === 'access_denied'
+        ? 'Google sign-in was cancelled before granting authorization.'
+        : `Google OAuth sign-in failed (${oauthError}).`;
+    cleanOAuthCallbackUrl('#/discover');
+    return { status: 'error', error: readableError };
+  }
+
+  const code = searchParams.get('code')?.trim() || undefined;
+  const accessToken = hashParams?.get('access_token')?.trim() || undefined;
+  const refreshToken = hashParams?.get('refresh_token')?.trim() || undefined;
+
+  if (!code && !accessToken) {
+    return { status: 'none' };
+  }
+
+  const cbKey = code ? `code:${code}` : `token:${accessToken!.slice(0, 32)}`;
+  if (completedOAuthCallbackKeys.has(cbKey)) {
+    cleanOAuthCallbackUrl('#/dashboard');
+    return { status: 'none' };
+  }
+
+  const existingPromise = inFlightOAuthCallbackMap.get(cbKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const runPromise: Promise<BrowserOAuthCallbackOutcome> = (async () => {
+    try {
+      if (code) {
+        let browserClient = getBrowserSupabaseClient();
+        if (!browserClient) {
+          const status = await fetchGoogleAuthStatus();
+          browserClient = getBrowserSupabaseClient(status?.publicClientConfig ?? null);
+        }
+
+        if (browserClient) {
+          if (typeof browserClient.auth.initialize === 'function') {
+            const initOut = await browserClient.auth.initialize();
+            if (initOut?.error) {
+              cleanOAuthCallbackUrl('#/discover');
+              return {
+                status: 'error',
+                error: `OAUTH_CODE_EXCHANGE_FAILED: ${initOut.error.message}`,
+              };
+            }
+          }
+
+          const { data: sessionData, error: sessionErr } = await browserClient.auth.getSession();
+          if (sessionErr) {
+            cleanOAuthCallbackUrl('#/discover');
+            return {
+              status: 'error',
+              error: `OAUTH_CODE_EXCHANGE_FAILED: ${sessionErr.message}`,
+            };
+          }
+
+          let activeSession = sessionData.session;
+          if (!activeSession) {
+            const { data: exchanged, error: exchangeErr } =
+              await browserClient.auth.exchangeCodeForSession(code);
+            if (exchangeErr || !exchanged.session?.access_token) {
+              cleanOAuthCallbackUrl('#/discover');
+              return {
+                status: 'error',
+                error: `OAUTH_CODE_EXCHANGE_FAILED: ${exchangeErr?.message ?? 'Invalid authorization code.'}`,
+              };
+            }
+            activeSession = exchanged.session;
+          }
+
+          const exchangedBackend = await exchangeGoogleOAuthSession({
+            accessToken: activeSession.access_token,
+            refreshToken: activeSession.refresh_token ?? undefined,
+          });
+          if (exchangedBackend.ok) {
+            cleanOAuthCallbackUrl('#/dashboard');
+            return { status: 'success', data: exchangedBackend.data };
+          }
+          cleanOAuthCallbackUrl('#/discover');
+          return { status: 'error', error: exchangedBackend.error };
+        }
+      }
+
+      const fallbackRes = await exchangeGoogleOAuthSession({ code, accessToken, refreshToken });
+      if (fallbackRes.ok) {
+        cleanOAuthCallbackUrl('#/dashboard');
+        return { status: 'success', data: fallbackRes.data };
+      }
+      cleanOAuthCallbackUrl('#/discover');
+      return { status: 'error', error: fallbackRes.error };
+    } catch (err) {
+      cleanOAuthCallbackUrl('#/discover');
+      return {
+        status: 'error',
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to complete Google OAuth verification. Please try again.',
+      };
+    } finally {
+      completedOAuthCallbackKeys.add(cbKey);
+      inFlightOAuthCallbackMap.delete(cbKey);
+    }
+  })();
+
+  inFlightOAuthCallbackMap.set(cbKey, runPromise);
+  return runPromise;
+}
+
+export async function logoutAccount(token: string | null): Promise<void> {
+  if (token) {
+    try {
+      await fetch(apiUrl('/api/v1/auth/logout'), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+    } catch {
+      // Ignore offline logout failure; local session still cleared
+    }
+  }
+  const browserClient = getBrowserSupabaseClient();
+  if (browserClient) {
+    try {
+      await browserClient.auth.signOut({ scope: 'local' });
+    } catch {
+      // Ignore Supabase local sign-out cleanup errors
+    }
   }
 }
 

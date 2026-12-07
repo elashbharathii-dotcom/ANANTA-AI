@@ -3,11 +3,23 @@ import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from 'undici';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServerApp } from '../src/app.js';
 import { registerGlobalErrorHandler } from '../src/app/errorHandling.js';
+import { PublicResponseCache } from '../src/app/publicResponseCache.js';
 import { loadEnv } from '../src/config/env.js';
 import { createAiProvider, OpenAiCompatibleProvider } from '../src/core/aiProvider.js';
 import { AnantaCoreOrchestrator } from '../src/core/anantaCore.js';
 import { createDatabase, runMigrations, type SqlDatabase } from '../src/db/database.js';
+import type { OpportunitySource } from '../src/domain/contracts.js';
 import { GeminiProvider } from '../src/gemini/geminiProvider.js';
+import {
+  consumeSourceRateToken,
+  evaluateSourceCompliance,
+  resetRateLimitBuckets,
+} from '../src/ingestion/complianceGate.js';
+import {
+  assertSafeAllowlistedHttpsUrl,
+  hostnameMatchesAllowlist,
+  isPrivateOrReservedIp,
+} from '../src/security/ssrfGuard.js';
 import { seedVerifiedScholarships } from '../src/seed/verifiedScholarships.js';
 
 describe('Phase 5 — Gemini Resilience (Timeouts, Quota Errors, Guardrails) & Final Auth Edges', () => {
@@ -303,5 +315,144 @@ describe('Phase 5 — Gemini Resilience (Timeouts, Quota Errors, Guardrails) & F
       setGlobalDispatcher(origDispatcher);
       await mockAgent.close();
     }
+  });
+
+  it('never leaks SUPABASE_SERVICE_ROLE_KEY in /api/v1/auth/google/status publicClientConfig', async () => {
+    const env = loadEnv();
+    const mkJwt = (role: string) => {
+      const h = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+      const p = Buffer.from(JSON.stringify({ role, ref: 'testproj' })).toString('base64url');
+      return `${h}.${p}.sig`;
+    };
+    const serviceRoleJwt = mkJwt('service_role');
+    const anonJwt = mkJwt('anon');
+
+    const unsafeConfiguredApp = await createServerApp({
+      db,
+      env: {
+        ...env,
+        NODE_ENV: 'production',
+        REQUIRE_SESSION_AUTH: 'true',
+        AUTH_SECRET: 'phase5_gemini_resilience_secret_32_chars_min',
+        ADMIN_API_TOKEN: 'phase5_admin_secret_token_32_chars_min',
+        SUPABASE_URL: 'https://testproj.supabase.co',
+        SUPABASE_ANON_KEY: serviceRoleJwt,
+        SUPABASE_SERVICE_ROLE_KEY: serviceRoleJwt,
+      },
+      supabaseAuthClient: null,
+      logger: false,
+    });
+    const blockedStatus = await unsafeConfiguredApp.inject({
+      method: 'GET',
+      url: '/api/v1/auth/google/status',
+    });
+    expect(blockedStatus.statusCode).toBe(200);
+    expect(blockedStatus.json().publicClientConfig).toBeNull();
+    expect(JSON.stringify(blockedStatus.json())).not.toContain(serviceRoleJwt);
+    await unsafeConfiguredApp.close();
+
+    const safeConfiguredApp = await createServerApp({
+      db,
+      env: {
+        ...env,
+        NODE_ENV: 'production',
+        REQUIRE_SESSION_AUTH: 'true',
+        AUTH_SECRET: 'phase5_gemini_resilience_secret_32_chars_min',
+        ADMIN_API_TOKEN: 'phase5_admin_secret_token_32_chars_min',
+        SUPABASE_URL: 'https://testproj.supabase.co',
+        SUPABASE_ANON_KEY: anonJwt,
+        SUPABASE_SERVICE_ROLE_KEY: serviceRoleJwt,
+      },
+      supabaseAuthClient: null,
+      logger: false,
+    });
+    const safeStatus = await safeConfiguredApp.inject({
+      method: 'GET',
+      url: '/api/v1/auth/google/status',
+    });
+    expect(safeStatus.statusCode).toBe(200);
+    expect(safeStatus.json().publicClientConfig).toEqual({
+      supabaseUrl: 'https://testproj.supabase.co',
+      supabaseAnonKey: anonJwt,
+    });
+    await safeConfiguredApp.close();
+
+    const sbSecretApp = await createServerApp({
+      db,
+      env: {
+        ...env,
+        NODE_ENV: 'production',
+        REQUIRE_SESSION_AUTH: 'true',
+        AUTH_SECRET: 'phase5_gemini_resilience_secret_32_chars_min',
+        ADMIN_API_TOKEN: 'phase5_admin_secret_token_32_chars_min',
+        SUPABASE_URL: 'https://testproj.supabase.co',
+        SUPABASE_ANON_KEY: 'sb_secret_accidental_paste_value',
+        SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_actual_role_key',
+      },
+      supabaseAuthClient: null,
+      logger: false,
+    });
+    const sbSecretStatus = await sbSecretApp.inject({
+      method: 'GET',
+      url: '/api/v1/auth/google/status',
+    });
+    expect(sbSecretStatus.statusCode).toBe(200);
+    expect(sbSecretStatus.json().publicClientConfig).toBeNull();
+    expect(JSON.stringify(sbSecretStatus.json())).not.toContain('sb_secret_');
+    await sbSecretApp.close();
+  });
+
+  it('enforces SSRF guards, compliance gates, rate token buckets, and PublicResponseCache LRU/TTL eviction', async () => {
+    expect(isPrivateOrReservedIp('127.0.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('10.0.0.5')).toBe(true);
+    expect(isPrivateOrReservedIp('169.254.169.254')).toBe(true);
+    expect(isPrivateOrReservedIp('172.16.4.2')).toBe(true);
+    expect(isPrivateOrReservedIp('192.168.1.10')).toBe(true);
+    expect(isPrivateOrReservedIp('100.64.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('0.0.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('8.8.8.8')).toBe(false);
+    expect(isPrivateOrReservedIp('::1')).toBe(true);
+    expect(isPrivateOrReservedIp('::ffff:127.0.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('fc00::1')).toBe(true);
+    expect(isPrivateOrReservedIp('fe80::1')).toBe(true);
+    expect(isPrivateOrReservedIp('2001:4860:4860::8888')).toBe(false);
+    expect(isPrivateOrReservedIp('not-an-ip')).toBe(true);
+
+    expect(hostnameMatchesAllowlist('portal.scholarships.gov.in', ['scholarships.gov.in'])).toBe(true);
+    expect(hostnameMatchesAllowlist('evil-scholarships.gov.in', ['scholarships.gov.in'])).toBe(false);
+
+    expect(() => assertSafeAllowlistedHttpsUrl('not-a-url', [])).toThrow(/Invalid URL/);
+    expect(() => assertSafeAllowlistedHttpsUrl('http://scholarships.gov.in', [])).toThrow(/Only HTTPS/);
+    expect(() => assertSafeAllowlistedHttpsUrl('https://user:pass@scholarships.gov.in', [])).toThrow(/credentials/);
+    expect(() => assertSafeAllowlistedHttpsUrl('https://service.internal/x', [])).toThrow(/Local\/internal/);
+    expect(() => assertSafeAllowlistedHttpsUrl('https://127.0.0.1/x', [])).toThrow(/Private\/reserved IP/);
+    expect(() => assertSafeAllowlistedHttpsUrl('https://evil.example/x', ['scholarships.gov.in'])).toThrow(/outside source allowedDomains/);
+    expect(assertSafeAllowlistedHttpsUrl('https://scholarships.gov.in/home', ['scholarships.gov.in']).hostname).toBe('scholarships.gov.in');
+
+    const sourcesRes = await app.inject({ method: 'GET', url: '/api/v1/sources' });
+    const baseSrc = (sourcesRes.json().sources as OpportunitySource[])[0]!;
+    expect(evaluateSourceCompliance({ ...baseSrc, sourceReliabilityStatus: 'blocked_or_deprecated' }, { mode: 'automated_sync' }).allowed).toBe(false);
+    expect(evaluateSourceCompliance({ ...baseSrc, sourceReliabilityStatus: 'paused_terms_review' }, { mode: 'automated_sync' }).allowed).toBe(false);
+    expect(evaluateSourceCompliance({ ...baseSrc, accessMethod: 'manual_document', sourceReliabilityStatus: 'trusted_active' }, { mode: 'automated_sync' }).allowed).toBe(false);
+    expect(evaluateSourceCompliance({ ...baseSrc, sourceReliabilityStatus: 'manual_only' }, { mode: 'automated_sync' }).allowed).toBe(false);
+    expect(evaluateSourceCompliance({ ...baseSrc, sourceReliabilityStatus: 'trusted_active', allowedDomains: ['scholarships.gov.in'] }, { mode: 'manual_document_import', targetUrl: 'http://bad.example' }).allowed).toBe(false);
+
+    resetRateLimitBuckets();
+    const t0 = 1_700_000_000_000;
+    expect(consumeSourceRateToken('src-1', 1, t0)).toBe(true);
+    expect(consumeSourceRateToken('src-1', 1, t0)).toBe(false);
+    expect(consumeSourceRateToken('src-1', 1, t0 + 61_000)).toBe(true);
+
+    const cache = new PublicResponseCache(100, 2);
+    cache.set('opp:1', { n: 1 }, -5);
+    expect(cache.get('opp:1')).toBeNull();
+    cache.set('opp:a', { n: 'a' });
+    cache.set('opp:b', { n: 'b' });
+    cache.set('src:c', { n: 'c' });
+    expect(cache.get('opp:a')).toBeNull();
+    expect(cache.get('src:c')).toEqual({ n: 'c' });
+    cache.invalidatePrefix('src:');
+    expect(cache.get('src:c')).toBeNull();
+    expect(cache.getStats().misses).toBeGreaterThanOrEqual(3);
   });
 });

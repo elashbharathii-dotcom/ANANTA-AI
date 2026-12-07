@@ -710,6 +710,18 @@ export class AuthService {
       throw new Error('OAUTH_TOKEN_INVALID');
     }
     const synced = await this.syncSupabaseUser(data.user as SupabaseAuthProviderUser, 'google');
+    let expiresAtIso = new Date(Date.now() + 3600 * 1000).toISOString();
+    const jwtParts = token.split('.');
+    if (jwtParts.length === 3 && jwtParts[1]) {
+      try {
+        const claims = JSON.parse(base64UrlDecode(jwtParts[1]).toString('utf8')) as { exp?: number };
+        if (typeof claims.exp === 'number' && Number.isFinite(claims.exp) && claims.exp * 1000 > Date.now()) {
+          expiresAtIso = new Date(claims.exp * 1000).toISOString();
+        }
+      } catch {
+        // Ignore non-JWT token segments
+      }
+    }
     return {
       user: {
         userId: synced.userId,
@@ -720,7 +732,7 @@ export class AuthService {
       },
       token,
       refreshToken: input.refreshToken ?? null,
-      expiresAt: new Date(Date.now() + 3600 * 1000).toISOString(),
+      expiresAt: expiresAtIso,
       authProvider: 'google',
       emailVerified: true,
     };

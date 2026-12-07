@@ -31,7 +31,7 @@ import { buildMinimizedAiContext } from './engine/privacyGate';
 import { t } from './i18n/translations';
 import {
   clearPersistedAuthSession,
-  exchangeGoogleOAuthSession,
+  completeGoogleOAuthRedirectCallback,
   fetchGeminiStatus,
   fetchSavedOpportunitiesRemote,
   fetchStudentOnboardingProfile,
@@ -301,51 +301,24 @@ export function App() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const searchParams = new URLSearchParams(window.location.search);
-    const hashRaw = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
-    const hashLooksLikeOAuth =
-      hashRaw.includes('access_token=') || hashRaw.includes('error=');
-    const hashParams = hashLooksLikeOAuth ? new URLSearchParams(hashRaw) : null;
-
-    const oauthError = searchParams.get('error') ?? hashParams?.get('error');
-    const oauthErrorDescription =
-      searchParams.get('error_description') ?? hashParams?.get('error_description');
-
-    if (oauthError) {
-      const readableError = oauthErrorDescription
-        ? decodeURIComponent(oauthErrorDescription.replace(/\+/g, ' '))
-        : oauthError === 'access_denied'
-          ? 'Google sign-in was cancelled before granting authorization.'
-          : `Google OAuth sign-in failed (${oauthError}).`;
-      setAuthExternalError(readableError);
-      setAuthModalOpen(true);
-      pushToast(readableError);
-      window.history.replaceState({}, document.title, window.location.pathname + '#/discover');
-      return;
-    }
-
-    const code = searchParams.get('code');
-    const accessToken = hashParams?.get('access_token') ?? undefined;
-    const refreshToken = hashParams?.get('refresh_token') ?? undefined;
-
-    if (!code && !accessToken) return;
     let active = true;
-    void exchangeGoogleOAuthSession({ code: code ?? undefined, accessToken, refreshToken })
-      .then((res) => {
-        if (!active) return;
-        if (res.ok) {
-          setCurrentUser(res.data.user);
-          setAuthToken(res.data.token);
-          setAuthExpiresAt(res.data.expiresAt);
+    void completeGoogleOAuthRedirectCallback()
+      .then((outcome) => {
+        if (!active || outcome.status === 'none') return;
+        if (outcome.status === 'success') {
+          setCurrentUser(outcome.data.user);
+          setAuthToken(outcome.data.token);
+          setAuthExpiresAt(outcome.data.expiresAt);
           setAuthExternalError(null);
-          persistAuthSession(res.data);
-          pushToast(`Signed in via Google as ${res.data.user.displayName}`);
+          setAuthModalOpen(false);
+          setRoute({ tab: 'dashboard', detailId: null });
+          persistAuthSession(outcome.data);
+          pushToast(`Signed in via Google as ${outcome.data.user.displayName}`);
         } else {
-          setAuthExternalError(res.error);
+          setAuthExternalError(outcome.error);
           setAuthModalOpen(true);
-          pushToast(res.error);
+          pushToast(outcome.error);
         }
-        window.history.replaceState({}, document.title, window.location.pathname + '#/discover');
       })
       .catch(() => {
         if (!active) return;
