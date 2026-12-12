@@ -15,7 +15,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@electric-sql/pglite": "^0.3.14",
+    "@electric-sql/pglite": "^0.6.3",
     "@fastify/compress": "^8.0.1",
     "@fastify/cors": "^10.0.2",
     "@fastify/helmet": "^13.0.1",
